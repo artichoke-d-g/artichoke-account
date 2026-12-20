@@ -17,7 +17,7 @@ export const LOGIN_HTML = `<!doctype html>
 <title>Artichoke Account</title>
 <meta name="robots" content="noindex, nofollow">
 <style>
-  :root { color-scheme: light; --brand: #00BBBB; --brand-hover: #00A6A6; --brand-ink: #04262a; --ink: #202124; --muted: #5f6368; --line: #dadce0; --surface: #ffffff; --page: #f8f8f9; --danger: #d93025; --success: #188038; }
+  :root { color-scheme: light; --brand: #00BBBB; --brand-hover: #00A6A6; --brand-ink: #fff; --on-brand: #fff; --ink: #202124; --muted: #5f6368; --line: #dadce0; --surface: #ffffff; --page: #f8f8f9; --danger: #d93025; --success: #188038; }
   * { box-sizing: border-box; }
   html, body { margin: 0; min-height: 100%; }
   body { background: var(--page); color: var(--ink); font-family: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-font-smoothing: antialiased; }
@@ -46,17 +46,17 @@ export const LOGIN_HTML = `<!doctype html>
   .account-field input:user-invalid { border-color: var(--danger); }
   .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 0; padding: 4px; border-radius: 12px; background: #f1f3f4; }
   .mode { min-height: 40px; padding: 8px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
-  .mode[aria-selected="true"] { background: var(--brand); color: var(--brand-ink); font-weight: 700; }
+  .mode[aria-selected="true"] { background: var(--brand); color: var(--on-brand); font-weight: 700; }
   .mode:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .mode:disabled { cursor: default; }
   .hint { margin: -8px 0 0; min-height: 1.5em; color: var(--muted); font-size: 12px; line-height: 1.5; }
   .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
   .btn { min-height: 40px; padding: 10px 22px; border-radius: 4px; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; transition: background-color 120ms ease, box-shadow 120ms ease; }
-  .btn.primary { border: 0; background: var(--brand); color: var(--brand-ink); font-weight: 700; }
+  .btn.primary { border: 0; background: var(--brand); color: var(--on-brand); font-weight: 700; }
   .btn.primary:hover { background: var(--brand-hover); box-shadow: 0 1px 2px rgba(60, 64, 67, .30); }
   .btn.primary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .btn.primary:active { background: #009494; }
-  .btn.primary:disabled { background: #a6ebeb; color: #4a7c7c; box-shadow: none; cursor: wait; }
+  .btn.primary:disabled { background: #7fd9d9; color: var(--on-brand); box-shadow: none; cursor: wait; }
   .btn.ghost { border: 0; background: transparent; color: var(--muted); font-weight: 500; }
   .btn.ghost:hover { background: #f1f3f4; }
   .btn.ghost:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
@@ -578,31 +578,74 @@ export const LOGOUT_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Artichoke Account — ログアウト</title>
+<meta name="robots" content="noindex, nofollow">
 <style>
-  :root { color-scheme: light dark; --brand: #00BBBB; --ink: #141C24; }
+  :root { color-scheme: light; --brand: #00BBBB; --brand-hover: #00A6A6; --on-brand: #fff; --ink: #202124; --muted: #5f6368; --line: #dadce0; --surface: #ffffff; --page: #f8f8f9; }
   * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f5f7f9; color: var(--ink); }
-  @media (prefers-color-scheme: dark) { body { background: #141C24; color: #f5f7f9; } main { background: #1c2733; } }
-  main { width: min(92vw, 360px); background: #fff; border-radius: 16px; padding: 24px; box-shadow: 0 8px 30px rgba(0,0,0,.12); }
-  h1 { font-size: 18px; margin: 0 0 8px; }
-  p { font-size: 14px; line-height: 1.6; margin: 0 0 12px; }
-  #requester { font-family: ui-monospace, monospace; font-size: 12px; color: var(--brand); word-break: break-all; }
-  .row { display: flex; gap: 8px; margin-top: 20px; }
-  button { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #c9d2dc; background: transparent; color: inherit; font-size: 14px; cursor: pointer; }
-  button.primary { background: var(--brand); border-color: var(--brand); color: #04262a; font-weight: 600; }
-  #status { font-size: 12px; margin-top: 12px; min-height: 1em; }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--page); color: var(--ink); font-family: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-font-smoothing: antialiased; }
+  [hidden] { display: none !important; }
+  .account-page { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px 32px; }
+  .account-header { width: 100%; max-width: 450px; margin-bottom: 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .account-logo { display: block; width: 40px; height: 40px; margin-bottom: 6px; }
+  .account-title { margin: 0; color: var(--ink); font-size: 24px; font-weight: 500; letter-spacing: -0.2px; line-height: 1.3; }
+  .account-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+  .account-card { width: 100%; max-width: 450px; padding: 24px; border-radius: 52px; corner-shape: superellipse(1.6); background: var(--surface); box-shadow: 0 4px 32px rgba(0, 0, 0, .02); }
+  .account-icon { width: 44px; height: 44px; margin-bottom: 14px; border-radius: 50%; display: grid; place-items: center; background: var(--brand); color: var(--on-brand); }
+  .account-icon svg { display: block; width: 22px; height: 22px; }
+  .logout-title { margin: 0 0 8px; color: var(--ink); font-size: 20px; font-weight: 500; line-height: 1.4; }
+  .account-text { margin: 0 0 10px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+  .requester { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  .requester span { font-family: ui-monospace, monospace; font-size: 12px; color: var(--ink); word-break: break-all; }
+  .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+  .btn { min-height: 40px; padding: 10px 22px; border-radius: 4px; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; transition: background-color 120ms ease, box-shadow 120ms ease; }
+  .btn.primary { border: 0; background: var(--brand); color: var(--on-brand); font-weight: 700; }
+  .btn.primary:hover { background: var(--brand-hover); box-shadow: 0 1px 2px rgba(60, 64, 67, .30); }
+  .btn.primary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .btn.primary:active { background: #009494; }
+  .btn.primary:disabled { background: #7fd9d9; color: var(--on-brand); box-shadow: none; cursor: not-allowed; }
+  .btn.ghost { border: 0; background: transparent; color: var(--muted); font-weight: 500; }
+  .btn.ghost:hover { background: #f1f3f4; }
+  .btn.ghost:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .btn.ghost:disabled { opacity: .5; cursor: default; }
+  .account-status { min-height: 20px; margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .account-note { margin: 22px 0 0; padding-top: 10px; border-top: 1px solid #f1f3f4; color: var(--muted); font-size: 12px; line-height: 1.7; }
+  @media (max-width: 520px) {
+    .account-page { padding: 32px 16px 24px; }
+    .account-card { background: none; padding: 0; box-shadow: none; }
+  }
+  @media (max-width: 400px) {
+    .account-page { padding: 28px 12px 20px; }
+    .account-title { font-size: 22px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .btn { transition: none; } }
 </style>
 </head>
 <body>
-<main>
-  <h1>Artichoke Account</h1>
-  <p>この端末をログアウトしますか？ すべての系列サービスからこのトークンが無効になります。</p>
-  <p>要求元: <span id="requester">(確認中…)</span></p>
-  <div class="row">
-    <button id="cancel" type="button">キャンセル</button>
-    <button id="confirm" class="primary" type="button">ログアウト</button>
-  </div>
-  <p id="status" role="status"></p>
+<main class="account-page">
+  <header class="account-header">
+    <svg class="account-logo" viewBox="0 0 20 20" role="img" aria-label="Artichoke">
+      <path d="M19.4142 9.41421C19.7032 9.70324 19.8478 9.84776 19.9239 10.0315C20 10.2153 20 10.4197 20 10.8284V18C20 18.9428 20 19.4142 19.7071 19.7071C19.4142 20 18.9428 20 18 20H10.8284C10.4197 20 10.2153 20 10.0315 19.9239C9.84776 19.8478 9.70324 19.7032 9.41421 19.4142L5 15H13C13.9428 15 14.4142 15 14.7071 14.7071C15 14.4142 15 13.9428 15 13V5L19.4142 9.41421ZM9.17157 0C9.58032 0 9.7847 0 9.96847 0.0761205C10.1522 0.152241 10.2968 0.296756 10.5858 0.585786L15 5H7C6.05719 5 5.58579 5 5.29289 5.29289C5 5.58579 5 6.05719 5 7V15L0.585786 10.5858C0.296756 10.2968 0.152241 10.1522 0.0761205 9.96847C0 9.7847 0 9.58032 0 9.17157V2C0 1.05719 0 0.585786 0.292893 0.292893C0.585786 0 1.05719 0 2 0H9.17157Z" fill="#141C24"/>
+      <path d="M19.4142 9.41421C19.7032 9.70324 19.8478 9.84776 19.9239 10.0315C20 10.2153 20 10.4197 20 10.8284V18C20 18.9428 20 19.4142 19.7071 19.7071C19.4142 20 18.9428 20 18 20H10.8284C10.4197 20 10.2153 20 10.0315 19.9239C9.84776 19.8478 9.70324 19.7032 9.41421 19.4142L5 15H13C13.9428 15 14.4142 15 14.7071 14.7071C15 14.4142 15 13.9428 15 13V5L19.4142 9.41421Z" fill="#00BBBB"/>
+    </svg>
+    <h1 class="account-title">Artichoke Account</h1>
+    <p class="account-subtitle">この端末からログアウトします。</p>
+  </header>
+
+  <section class="account-card">
+    <div class="account-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+    </div>
+    <h2 class="logout-title">ログアウトしますか？</h2>
+    <p class="account-text">すべての Artichoke サービスで、この端末のログインが無効になります。</p>
+    <p class="requester">要求元: <span id="requester">(確認中…)</span></p>
+    <div class="actions">
+      <button id="cancel" type="button" class="btn ghost">キャンセル</button>
+      <button id="confirm" class="btn primary" type="button">ログアウト</button>
+    </div>
+    <p id="status" class="account-status" role="status" aria-live="polite"></p>
+    <p class="account-note">ログアウトすると、この端末の認証情報は削除され、すべての Artichoke サービスでログインが無効になります。パスワードは変更されません。</p>
+  </section>
 </main>
 <script src="/logout.js"></script>
 </body>

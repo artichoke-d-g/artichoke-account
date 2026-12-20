@@ -678,3 +678,36 @@ test("general dashboard: manual 0F8 password input removed, replaced with guidan
   assert.match(host, /client\.trySilentSSO\(\)/);
   assert.match(dev, /client\.trySilentSSO\(\)/);
 });
+
+test("login/logout screens: white text on the brand #00BBBB surfaces; logout matches the new login design", async () => {
+  const login = await w.artichoke({ method: "GET", path: "/login" });
+  const logout = await w.artichoke({ method: "GET", path: "/logout.html" });
+  assert.equal(login.status, 200);
+  assert.equal(logout.status, 200, logout.text.slice(0, 200));
+
+  for (const [name, html] of [["login", login.text], ["logout", logout.text]]) {
+    // Brand surfaces (#00BBBB) use white text/icons — no dark ink on the brand color.
+    assert.match(html, /--on-brand:\s*#fff/i, `${name}: --on-brand must be #fff`);
+    assert.match(html, /\.btn\.primary\s*\{[^}]*background:\s*var\(--brand\)[^}]*color:\s*var\(--on-brand\)/, `${name}: primary button text must be white`);
+    assert.ok(!html.includes("#04262a"), `${name}: dark teal ink on brand surfaces must be gone`);
+    // Shared Artichoke Account look: light gray page, centered logo + white superellipse card.
+    assert.match(html, /--page:\s*#f8f8f9/i);
+    assert.match(html, /class="account-logo"/);
+    assert.match(html, /\.account-card\s*\{[^}]*background:\s*var\(--surface\)/);
+    assert.match(html, /border-radius:\s*52px/);
+    assert.match(html, /corner-shape:\s*superellipse\(1\.6\)/);
+  }
+  // Selected mode tab on the login screen (brand background) is white as well.
+  assert.match(login.text, /\.mode\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--brand\)[^}]*color:\s*var\(--on-brand\)/);
+  // Logout: brand-colored icon circle with white stroke + the same controls / script hooks.
+  assert.match(logout.text, /\.account-icon\s*\{[^}]*background:\s*var\(--brand\)[^}]*color:\s*var\(--on-brand\)/);
+  assert.match(logout.text, /id="requester"/);
+  assert.match(logout.text, /id="confirm"/);
+  assert.match(logout.text, /id="cancel"/);
+  assert.match(logout.text, /id="status"/);
+  assert.match(logout.text, /<script src="\/logout\.js"><\/script>/);
+  // The artichoke-sdk/ copies stay in sync with the Worker-hosted pages.
+  assert.equal(await readFile(resolve(ROOT, "artichoke-sdk/logout.html"), "utf8"), logout.text);
+  assert.equal(await readFile(resolve(ROOT, "artichoke-sdk/logout.js"), "utf8"), (await w.artichoke({ method: "GET", path: "/logout.js" })).text);
+  assert.equal(await readFile(resolve(ROOT, "artichoke-sdk/login.html"), "utf8").then((h) => h === login.text), true, "artichoke-sdk/login.html matches /login (origins placeholder resolved)");
+});

@@ -6,7 +6,7 @@
 <title>Artichoke Account</title>
 <meta name="robots" content="noindex, nofollow">
 <style>
-  :root { color-scheme: light; --brand: #00BBBB; --brand-hover: #00A6A6; --brand-ink: #04262a; --ink: #202124; --muted: #5f6368; --line: #dadce0; --surface: #ffffff; --page: #f8f8f9; --danger: #d93025; --success: #188038; }
+  :root { color-scheme: light; --brand: #00BBBB; --brand-hover: #00A6A6; --brand-ink: #fff; --on-brand: #fff; --ink: #202124; --muted: #5f6368; --line: #dadce0; --surface: #ffffff; --page: #f8f8f9; --danger: #d93025; --success: #188038; }
   * { box-sizing: border-box; }
   html, body { margin: 0; min-height: 100%; }
   body { background: var(--page); color: var(--ink); font-family: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-font-smoothing: antialiased; }
@@ -35,17 +35,17 @@
   .account-field input:user-invalid { border-color: var(--danger); }
   .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 0; padding: 4px; border-radius: 12px; background: #f1f3f4; }
   .mode { min-height: 40px; padding: 8px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
-  .mode[aria-selected="true"] { background: var(--brand); color: var(--brand-ink); font-weight: 700; }
+  .mode[aria-selected="true"] { background: var(--brand); color: var(--on-brand); font-weight: 700; }
   .mode:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .mode:disabled { cursor: default; }
   .hint { margin: -8px 0 0; min-height: 1.5em; color: var(--muted); font-size: 12px; line-height: 1.5; }
   .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
   .btn { min-height: 40px; padding: 10px 22px; border-radius: 4px; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; transition: background-color 120ms ease, box-shadow 120ms ease; }
-  .btn.primary { border: 0; background: var(--brand); color: var(--brand-ink); font-weight: 700; }
+  .btn.primary { border: 0; background: var(--brand); color: var(--on-brand); font-weight: 700; }
   .btn.primary:hover { background: var(--brand-hover); box-shadow: 0 1px 2px rgba(60, 64, 67, .30); }
   .btn.primary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .btn.primary:active { background: #009494; }
-  .btn.primary:disabled { background: #a6ebeb; color: #4a7c7c; box-shadow: none; cursor: wait; }
+  .btn.primary:disabled { background: #7fd9d9; color: var(--on-brand); box-shadow: none; cursor: wait; }
   .btn.ghost { border: 0; background: transparent; color: var(--muted); font-weight: 500; }
   .btn.ghost:hover { background: #f1f3f4; }
   .btn.ghost:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
