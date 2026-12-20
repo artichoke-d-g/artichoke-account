@@ -136,6 +136,159 @@ function loginModeLabel(mode) {
   return "—";
 }
 
+// ---------- アカウント管理（表示名・パスワード・全ログアウト・削除・保存容量） ----------
+
+let numberFormat = null;
+try { numberFormat = new Intl.NumberFormat("ja-JP"); } catch { numberFormat = null; }
+function formatNumber(value) {
+  const n = Number(value) || 0;
+  return numberFormat ? numberFormat.format(n) : String(n);
+}
+function formatBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let v = bytes / 1024;
+  for (const unit of units) {
+    if (v < 1024 || unit === units[units.length - 1]) return `${v.toFixed(v >= 10 ? 1 : 2)} ${unit}`;
+    v /= 1024;
+  }
+  return `${bytes} B`;
+}
+
+// One line per field for Wren: display name + Sentaro usage (characters vs. the 200,000-character
+// limit from the Sentaro 0F8 worker, actual bytes, domains and items).
+function accountInfoLines(account, usage) {
+  const u = usage && typeof usage === "object" ? usage : {};
+  const name = account && typeof account.name === "string" && account.name ? account.name : "";
+  const usedChars = Number(u.usedChars) || 0;
+  const limitChars = Number(u.limitChars ?? (u.limits && u.limits.maxDataChars)) || 0;
+  const usedBytes = Number(u.usedBytes) || 0;
+  const limitBytes = Number(u.limitBytes ?? u.limitChars) || 0;
+  const domains = Number(u.domains) || 0;
+  const items = Number(u.items) || 0;
+  let percent = Number(u.percent);
+  if (!Number.isFinite(percent)) percent = limitChars > 0 ? Math.min(100, (usedChars / limitChars) * 100) : 0;
+  percent = Math.max(0, Math.min(100, percent));
+  const percentText = String(Math.round(percent * 10) / 10);
+  const summary = `使用量 ${formatNumber(usedChars)} 文字 / 上限 ${formatNumber(limitChars)} 文字（${percentText}%）`;
+  const detail = `約 ${formatBytes(usedBytes)} ・ ドメイン ${formatNumber(domains)} 件 ・ 項目 ${formatNumber(items)} 件`;
+  return [
+    line("name", name),
+    line("usageChars", usedChars),
+    line("usageLimitChars", limitChars),
+    line("usageBytes", usedBytes),
+    line("usageLimitBytes", limitBytes),
+    line("usageDomains", domains),
+    line("usageItems", items),
+    line("usagePercent", percentText),
+    line("usageSummary", summary),
+    line("usageDetail", detail),
+  ];
+}
+
+const SERVICE_UNAVAILABLE_MESSAGE = "ただいまサービスに接続できません。時間をおいてもう一度お試しください。";
+
+async function opAccountInfo() {
+  if (!client.isLoggedIn()) return authFailure();
+  try {
+    const res = await client.getAccountInfo();
+    return okLines(accountInfoLines((res && res.account) || {}, (res && res.usage) || {}));
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
+      return failLines(SERVICE_UNAVAILABLE_MESSAGE);
+    }
+    return failLines(GENERIC);
+  }
+}
+
+async function opChangeDisplayName() {
+  if (!client.isLoggedIn()) return authFailure();
+  const name = stateValue("displayNameInput").trim();
+  if (!name) return failLines("新しいアカウント名を入力してください。");
+  if ([...name].length > 80) return failLines("アカウント名は 80 文字以内で入力してください。");
+  try {
+    const res = await client.updateDisplayName(name);
+    const updated = (res && res.account && res.account.name) || name;
+    return okLines([line("name", updated), line("message", "アカウント名を変更しました。")]);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    if (err && err.code === "invalid_name") return failLines("アカウント名は 1〜80 文字で入力してください。");
+    if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
+      return failLines(SERVICE_UNAVAILABLE_MESSAGE);
+    }
+    return failLines(GENERIC);
+  }
+}
+
+// Passwords are read synchronously before the first await (Wren clears the fields right after the call).
+async function opChangePassword() {
+  if (!client.isLoggedIn()) return authFailure();
+  const currentPassword = stateValue("currentPassword");
+  const newPassword = stateValue("newPassword");
+  const confirmPassword = stateValue("confirmPassword");
+  if (!currentPassword) return failLines("現在のパスワードを入力してください。");
+  if ([...newPassword].length < 8) return failLines("新しいパスワードは 8 文字以上で入力してください。");
+  if (newPassword.length > 128) return failLines("新しいパスワードは 128 文字以内で入力してください。");
+  if (newPassword !== confirmPassword) return failLines("新しいパスワードが一致しません。");
+  if (newPassword === currentPassword) return failLines("新しいパスワードは現在のパスワードと違うものにしてください。");
+  try {
+    await client.changePassword(currentPassword, newPassword);
+    client.clearCredentials();
+    return okLines([
+      line("logged", "0"),
+      line("password_changed", "1"),
+      line("message", "パスワードを変更しました。新しいパスワードでもう一度ログインしてください。"),
+    ]);
+  } catch (err) {
+    if (err && err.code === "invalid_current_password") return failLines("現在のパスワードが正しくありません。");
+    if (err && err.code === "same_password") return failLines("新しいパスワードは現在のパスワードと違うものにしてください。");
+    if (err && err.code === "invalid_password") return failLines("新しいパスワードは 8 文字以上 128 文字以内で入力してください。");
+    if (err && err.code === "legacy_data_requires_migration") {
+      return failLines("古い形式のデータが残っているため、いまは変更できません。先に Sentaro の引き継ぎを完了してください。");
+    }
+    if (isAuthFailure(err)) return authFailure();
+    if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
+      return failLines(SERVICE_UNAVAILABLE_MESSAGE);
+    }
+    return failLines(GENERIC);
+  }
+}
+
+async function opLogoutAll() {
+  if (!client.isLoggedIn()) return authFailure();
+  try {
+    await client.logoutAllDevices();
+    client.clearCredentials();
+    return okLines([line("logged", "0"), line("message", "すべてのデバイスからログアウトしました。")]);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
+      return failLines(SERVICE_UNAVAILABLE_MESSAGE);
+    }
+    return failLines(GENERIC);
+  }
+}
+
+async function opDeleteAccount() {
+  if (!client.isLoggedIn()) return authFailure();
+  const password = stateValue("deletePassword");
+  if (!password) return failLines("現在のパスワードを入力してください。");
+  try {
+    await client.deleteAccount(password);
+    client.clearCredentials();
+    return okLines([line("logged", "0"), line("message", "アカウントを削除しました。")]);
+  } catch (err) {
+    if (err && err.code === "invalid_current_password") return failLines("現在のパスワードが正しくありません。");
+    if (isAuthFailure(err)) return authFailure();
+    if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
+      return failLines(SERVICE_UNAVAILABLE_MESSAGE);
+    }
+    return failLines(GENERIC);
+  }
+}
+
 // 改行・タブ・% だけをエスケープして 1 行で運ぶ（Wren 側 App.pctDecode が戻す）。
 // 日本語などはそのまま通す（clean() はタブ・改行・前後空白だけを扱う）。
 function encodeValue(value) {
@@ -423,6 +576,11 @@ async function bridgeGet(url) {
     if (op === "passkeys") return await opPasskeys();
     if (op === "addPasskey") return await opAddPasskey();
     if (op === "logout") return await opLogout();
+    if (op === "accountinfo") return await opAccountInfo();
+    if (op === "chgname") return await opChangeDisplayName();
+    if (op === "changepw") return await opChangePassword();
+    if (op === "logoutall") return await opLogoutAll();
+    if (op === "deleteacct") return await opDeleteAccount();
     if (op === "devinfo") return await opDevInfo();
     if (op === "devpasskeys") return await opDevPasskeys();
     if (op === "devrenew") return await opDevRenew();
@@ -545,12 +703,31 @@ function announceMainScreen() {
   } catch { /* keep the default nodes */ }
 }
 
+// パスワード欄は type="password" にする（mosaicboard の input には type 属性がないため、
+// ホスト側で描画後に当てる。画面を作り直したときも MutationObserver で付け直す）。
+const PASSWORD_FIELDS = {
+  currentPassword: "current-password",
+  newPassword: "new-password",
+  confirmPassword: "new-password",
+  deletePassword: "current-password",
+  devMigratePassword: "current-password",
+};
+function applyPasswordFields() {
+  for (const [id, autocomplete] of Object.entries(PASSWORD_FIELDS)) {
+    const el = document.querySelector(`#app-root [data-mb-id="${id}"]`);
+    if (!el || el.tagName !== "INPUT") continue;
+    if (el.type !== "password") el.type = "password";
+    if (el.getAttribute("autocomplete") !== autocomplete) el.setAttribute("autocomplete", autocomplete);
+  }
+}
+
 function watchCommonChrome() {
   let queued = false;
   const run = () => {
     queued = false;
     normalizeCommonHeader();
     placeCommonFooter();
+    applyPasswordFields();
     announceDeveloperScreen();
     announceMainScreen();
   };

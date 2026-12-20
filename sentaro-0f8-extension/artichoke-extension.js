@@ -21,6 +21,21 @@ export function createArtichokeExtension() {
   // request_id dedup rows keep only a tiny summary ({ dedup, status, ok }) and are swept after 24h.
   const DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
   const EMPTY_ACCOUNTS_DATA = JSON.stringify({ v: 2, domains: {} });
+  // Limits copied from the existing 0F8 worker (sentaro-existing/worker.js CONFIG) and from this
+  // extension, so the account-usage endpoint reports the values that are really enforced in code:
+  //   accounts.data     : CONFIG.maxDataChars = 200,000 characters (assertDataSize / encryptDomainPayload)
+  //   accounts.icon     : CONFIG.maxIconBytes  = 13 KB
+  //   accounts name     : CONFIG.maxNameLength = 80 characters
+  //   artichoke_storage : one value ≤ 100,000 characters (/v1/storage/put value_too_large)
+  //                       /v1/storage/list returns up to 1000 paths (LIMIT 1000)
+  //   password hashes   : CONFIG.passwordIterations1 / passwordIterations2 (12,000 / 8,000)
+  const MAX_DATA_CHARS = 200_000;
+  const MAX_ICON_BYTES = 13 * 1024;
+  const MAX_NAME_LENGTH = 80;
+  const MAX_STORAGE_VALUE_CHARS = 100_000;
+  const MAX_STORAGE_PATHS = 1000;
+  const PASSWORD_ITERATIONS_1 = 12_000;
+  const PASSWORD_ITERATIONS_2 = 8_000;
 
   class ExtError extends Error {
     constructor(status, code, message, details = undefined) {
@@ -199,10 +214,86 @@ export function createArtichokeExtension() {
     return raw.subarray(4);
   }
 
+  function base122EncodeBlock(bytes, width) {
+    let value = 0n;
+    for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+    const digits = new Array(width);
+    for (let i = width - 1; i >= 0; i--) {
+      digits[i] = BASE122_ALPHABET[Number(value % BASE122_RADIX)];
+      value /= BASE122_RADIX;
+    }
+    if (value !== 0n) throw new Error("Base122 block overflow.");
+    return digits.join("");
+  }
+
+  // Same encoding as the 0F8 worker's base122Encode (4-byte big-endian length prefix + payload).
+  function base122Encode(inputBytes) {
+    if (!(inputBytes instanceof Uint8Array)) throw new TypeError("base122Encode expects Uint8Array.");
+    const raw = new Uint8Array(4 + inputBytes.length);
+    new DataView(raw.buffer).setUint32(0, inputBytes.length, false);
+    raw.set(inputBytes, 4);
+    const remainder = raw.length % BASE122_FULL_BLOCK_BYTES;
+    let output = BASE122_ALPHABET[remainder];
+    let offset = 0;
+    const fullEnd = remainder === 0 ? raw.length : raw.length - remainder;
+    while (offset < fullEnd) {
+      output += base122EncodeBlock(raw.subarray(offset, offset + BASE122_FULL_BLOCK_BYTES), BASE122_FULL_BLOCK_DIGITS);
+      offset += BASE122_FULL_BLOCK_BYTES;
+    }
+    if (remainder > 0) output += base122EncodeBlock(raw.subarray(fullEnd), base122DigitsForBytes(remainder));
+    return output;
+  }
+
   async function aesGcmDecryptWithKey(keyBytes, packed) {
     const key = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
     const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: packed.subarray(1, 13), tagLength: 128 }, key, packed.subarray(13));
     return new Uint8Array(plaintext);
+  }
+
+  // 0F8 v2 domain payload: plaintext JSON { v:1, items } → AES-256-GCM under the password-derived
+  // data access key → version byte 2 || iv(12) || ciphertext → Base122 (exactly like encryptDomainPayload).
+  function normalizeLegacyDomainPayload(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value) || value.v !== 1 || !value.items || typeof value.items !== "object" || Array.isArray(value.items)) {
+      throw new Error("Invalid domain data.");
+    }
+    const items = {};
+    for (const [key, itemValue] of Object.entries(value.items)) {
+      if (key.length > 500 || typeof itemValue !== "string" || itemValue.length > 50_000) throw new Error("Invalid domain data item.");
+      items[key] = itemValue;
+    }
+    return { v: 1, items };
+  }
+
+  async function encryptLegacyDomainPayload(payload, accessKeyBytes) {
+    const normalized = normalizeLegacyDomainPayload(payload);
+    const key = await crypto.subtle.importKey("raw", accessKeyBytes, { name: "AES-GCM" }, false, ["encrypt"]);
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(iv);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, tagLength: 128 }, key, encoder.encode(JSON.stringify(normalized))));
+    const packed = new Uint8Array(1 + 12 + ct.length);
+    packed[0] = 2;
+    packed.set(iv, 1);
+    packed.set(ct, 13);
+    const encoded = base122Encode(packed);
+    if (encoded.length > MAX_DATA_CHARS) throw new ExtError(413, "domain_data_too_large", "Domain data exceeds the service limit.");
+    return encoded;
+  }
+
+  async function decryptLegacyDomainPayload(encoded, accessKeyBytes) {
+    if (typeof encoded !== "string" || encoded.length < 1 || encoded.length > MAX_DATA_CHARS) throw new ExtError(400, "invalid_encrypted_data", "Stored encrypted data is invalid.");
+    for (const char of encoded) {
+      const code = char.codePointAt(0);
+      if (code < 0x0100 || code > 0x0179) throw new ExtError(400, "invalid_encrypted_data", "Stored encrypted data is invalid.");
+    }
+    let packed;
+    try { packed = base122Decode(encoded); } catch { throw new ExtError(500, "stored_data_invalid", "Stored Base122 data is invalid."); }
+    if (packed.length < 30 || packed[0] !== 2) throw new ExtError(403, "data_access_key_invalid", "Data access key is invalid or the stored data version is unsupported.");
+    try {
+      const plain = decoder.decode(await aesGcmDecryptWithKey(accessKeyBytes, packed));
+      return normalizeLegacyDomainPayload(JSON.parse(plain));
+    } catch {
+      throw new ExtError(403, "data_access_key_invalid", "Data access key is invalid.");
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -717,6 +808,223 @@ export function createArtichokeExtension() {
   }
 
   // -------------------------------------------------------------------------
+  // Account management (HMAC channel only — called by the Artichoke central Worker)
+  // -------------------------------------------------------------------------
+
+  function parseAccountInfoObject(text, id) {
+    let parsed = null;
+    try { parsed = JSON.parse(text || "{}"); } catch { parsed = null; }
+    const raw = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, MAX_NAME_LENGTH) : id;
+    const iconMimeType = typeof raw.iconMimeType === "string" && /^image\/(png|jpeg|webp|gif)$/.test(raw.iconMimeType) ? raw.iconMimeType : null;
+    return { raw, name, iconMimeType };
+  }
+
+  // POST /v1/artichoke/account/profile { id, action?: "get" | "update", name? }
+  async function handleAccountProfile(env, body) {
+    const id = normalizeUserId(body.id);
+    const account = await env.DB.prepare("SELECT id, account_info FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+    if (!account) throw new ExtError(404, "account_not_found", "Account not found.");
+    const info = parseAccountInfoObject(account.account_info, id);
+    let name = info.name;
+    const wantsUpdate = body.action === "update" || typeof body.name === "string";
+    if (wantsUpdate) {
+      const requested = typeof body.name === "string" ? body.name.trim() : "";
+      if (!requested) throw new ExtError(400, "invalid_name", "Name cannot be empty.");
+      if ([...requested].length > MAX_NAME_LENGTH) throw new ExtError(400, "invalid_name", "Name must be 80 characters or fewer.");
+      name = requested;
+      // Keep every other account_info field (iconMimeType etc.); only `name` changes.
+      const nextInfo = JSON.stringify({ ...info.raw, v: 1, name, iconMimeType: info.iconMimeType });
+      let result = await env.DB.prepare("UPDATE accounts SET account_info = ? WHERE id = ? AND account_info = ?")
+        .bind(nextInfo, id, account.account_info).run();
+      if ((result?.meta?.changes ?? 0) < 1) {
+        // One optimistic retry against the freshest row (another write landed in between).
+        const latest = await env.DB.prepare("SELECT account_info FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+        if (!latest) throw new ExtError(404, "account_not_found", "Account not found.");
+        const fresh = parseAccountInfoObject(latest.account_info, id);
+        const retryInfo = JSON.stringify({ ...fresh.raw, v: 1, name, iconMimeType: fresh.iconMimeType });
+        result = await env.DB.prepare("UPDATE accounts SET account_info = ? WHERE id = ? AND account_info = ?")
+          .bind(retryInfo, id, latest.account_info).run();
+        if ((result?.meta?.changes ?? 0) < 1) throw new ExtError(409, "write_conflict", "The account was updated at the same time. Please try again.");
+      }
+    }
+    return jsonResponse({ ok: true, account: { id, name, iconMimeType: info.iconMimeType } });
+  }
+
+  // POST /v1/artichoke/account/password { id, current_password, new_password }
+  // Verifies the current password against both 0F8 hashes, re-encrypts any remaining 0F8 v2 domain
+  // data with the new password-derived key (same rules as the 0F8 /v1/account/password), stores new
+  // hashes in the existing `v1$pbkdf2-sha256$...` format, then revokes every token of the account.
+  async function handleAccountPassword(env, body) {
+    const id = normalizeUserId(body.id);
+    const currentPassword = typeof body.current_password === "string" ? body.current_password : "";
+    const newPassword = typeof body.new_password === "string" ? body.new_password : "";
+    if (!currentPassword) throw new ExtError(400, "current_password_required", "Current password is required.");
+    const newLength = [...newPassword].length;
+    if (newLength < 8 || newLength > 128) throw new ExtError(400, "invalid_password", "Password must be 8-128 characters.");
+    const account = await env.DB.prepare("SELECT id, pw_hash1, pw_hash2, data, account_info FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+    if (!account) throw new ExtError(404, "account_not_found", "Account not found.");
+    const [valid1, valid2] = await Promise.all([
+      verify0f8Password(currentPassword, account.pw_hash1),
+      verify0f8Password(currentPassword, account.pw_hash2),
+    ]);
+    if (!valid1 || !valid2) throw new ExtError(401, "invalid_current_password", "Current password is incorrect.");
+    if (currentPassword === newPassword) throw new ExtError(400, "same_password", "New password must be different.");
+
+    let stored = {};
+    try { stored = JSON.parse(account.data || "{}"); } catch { stored = {}; }
+    const domains = stored && stored.domains && typeof stored.domains === "object" && !Array.isArray(stored.domains) ? stored.domains : {};
+    const domainKeys = Object.keys(domains);
+    // Legacy v1 (hash-keyed) entries cannot be re-encrypted without their origin: refuse like 0F8 does.
+    if ((stored && stored.v === 1 && domainKeys.length > 0) || domainKeys.some((key) => key.startsWith("legacy:"))) {
+      throw new ExtError(409, "legacy_data_requires_migration", "Legacy data must be migrated before changing the password.");
+    }
+    let nextData = account.data;
+    if (domainKeys.length > 0) {
+      const oldAccessKey = await deriveDataAccessKey(currentPassword, id);
+      const newAccessKey = await deriveDataAccessKey(newPassword, id);
+      const reencrypted = { v: 2, domains: {} };
+      for (const [domainOrigin, encrypted] of Object.entries(domains)) {
+        const plain = await decryptLegacyDomainPayload(encrypted, oldAccessKey);
+        reencrypted.domains[domainOrigin] = await encryptLegacyDomainPayload(plain, newAccessKey);
+      }
+      const serialized = JSON.stringify(reencrypted);
+      if (serialized.length > MAX_DATA_CHARS) throw new ExtError(413, "data_too_large", `Total data must not exceed ${MAX_DATA_CHARS} characters.`);
+      nextData = serialized;
+    }
+
+    const [pwHash1, pwHash2] = await Promise.all([
+      createPasswordHash(newPassword, PASSWORD_ITERATIONS_1),
+      createPasswordHash(newPassword, PASSWORD_ITERATIONS_2),
+    ]);
+    const result = await env.DB.prepare(
+      "UPDATE accounts SET pw_hash1 = ?, pw_hash2 = ?, token = '[]', data = ? WHERE id = ? AND pw_hash1 = ? AND pw_hash2 = ? AND data = ?"
+    ).bind(pwHash1, pwHash2, nextData, id, account.pw_hash1, account.pw_hash2, account.data).run();
+    if ((result?.meta?.changes ?? 0) < 1) throw new ExtError(409, "write_conflict", "The account was updated at the same time. Please try again.");
+    const revoked = await env.DB.prepare("UPDATE artichoke_tokens SET status = 'revoked', revoked_at = ? WHERE user_id = ? AND status != 'revoked'")
+      .bind(Date.now(), id).run();
+    return jsonResponse({ ok: true, password_changed: true, revoked_tokens: Number(revoked?.meta?.changes || 0) });
+  }
+
+  // POST /v1/artichoke/account/logout-all { id } — revoke every Artichoke token of the account and
+  // clear the existing 0F8 session list (`accounts.token = '[]'`).
+  async function handleAccountLogoutAll(env, body) {
+    const id = normalizeUserId(body.id);
+    const account = await env.DB.prepare("SELECT id FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+    if (!account) throw new ExtError(404, "account_not_found", "Account not found.");
+    const now = Date.now();
+    const revoked = await env.DB.prepare("UPDATE artichoke_tokens SET status = 'revoked', revoked_at = ? WHERE user_id = ? AND status != 'revoked'")
+      .bind(now, id).run();
+    const cleared = await env.DB.prepare("UPDATE accounts SET token = '[]' WHERE id = ? AND token != '[]'").bind(id).run();
+    return jsonResponse({
+      ok: true, id, revoked_tokens: Number(revoked?.meta?.changes || 0), cleared_of8_sessions: Number(cleared?.meta?.changes || 0),
+    });
+  }
+
+  // POST /v1/artichoke/account/delete { id, password } — verify the current password, then delete
+  // the account and every piece of Sentaro-side data that belongs to it.
+  async function handleAccountDelete(env, body) {
+    const id = normalizeUserId(body.id);
+    const password = typeof body.password === "string" ? body.password : "";
+    const account = await env.DB.prepare("SELECT id, pw_hash1, pw_hash2 FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+    if (!account) throw new ExtError(404, "account_not_found", "Account not found.");
+    if (!password) throw new ExtError(400, "password_required", "Password is required.");
+    const [valid1, valid2] = await Promise.all([
+      verify0f8Password(password, account.pw_hash1),
+      verify0f8Password(password, account.pw_hash2),
+    ]);
+    if (!valid1 || !valid2) throw new ExtError(401, "invalid_current_password", "Current password is incorrect.");
+    const del = async (sql) => Number((await env.DB.prepare(sql).bind(id).run())?.meta?.changes || 0);
+    const counts = {
+      accounts: await del("DELETE FROM accounts WHERE id = ?"),
+      tokens: await del("DELETE FROM artichoke_tokens WHERE user_id = ?"),
+      storage: await del("DELETE FROM artichoke_storage WHERE user_id = ?"),
+      migrations: await del("DELETE FROM artichoke_migrations WHERE user_id = ?"),
+      dedup: await del("DELETE FROM artichoke_request_dedup WHERE user_id = ?"),
+    };
+    return jsonResponse({ ok: true, deleted: true, deleted_counts: counts });
+  }
+
+  // POST /v1/artichoke/account/usage { id } — actual usage of the Sentaro account and the limits that
+  // the code really enforces (see MAX_DATA_CHARS comment at the top of this factory).
+  //  - chars: accounts.data length + SUM(artichoke_storage.value_chars)  → compared with MAX_DATA_CHARS
+  //  - bytes: UTF-8 bytes of accounts.data + plaintext bytes of every artichoke_storage value
+  //           (AES-GCM ciphertext length == plaintext length; stored as "v1." + base64url(iv12||ct||tag16))
+  //           + icon bytes + account_info bytes
+  //  - domains: legacy domains still in accounts.data + artichoke_storage paths under "domains/"
+  //  - items: number of stored paths in artichoke_storage (+ legacy domains still in accounts.data)
+  async function handleAccountUsage(env, body) {
+    const id = normalizeUserId(body.id);
+    const account = await env.DB.prepare(
+      "SELECT id, data, account_info, COALESCE(LENGTH(icon), 0) AS icon_bytes FROM accounts WHERE id = ? LIMIT 1"
+    ).bind(id).first();
+    if (!account) throw new ExtError(404, "account_not_found", "Account not found.");
+
+    const legacyData = typeof account.data === "string" ? account.data : "";
+    const legacyChars = legacyData.length;
+    const legacyBytes = encoder.encode(legacyData).length;
+    let legacyDomains = 0;
+    try {
+      const parsed = JSON.parse(legacyData || "{}");
+      if (parsed && parsed.domains && typeof parsed.domains === "object") legacyDomains = Object.keys(parsed.domains).length;
+    } catch { /* unreadable legacy data is counted by its raw size only */ }
+
+    const rowsRes = await env.DB.prepare(
+      "SELECT path, value_chars, LENGTH(value_ciphertext) AS ct_len FROM artichoke_storage WHERE user_id = ?"
+    ).bind(id).all();
+    const rows = rowsRes.results || [];
+    let storageChars = 0;
+    let storageBytes = 0;
+    let storageDomains = 0;
+    for (const row of rows) {
+      const chars = Math.max(0, Number(row.value_chars) || 0);
+      const ctLen = Math.max(0, Number(row.ct_len) || 0);
+      storageChars += chars;
+      // base64url without padding: decoded bytes = floor(n*3/4); minus 12-byte IV and 16-byte tag.
+      if (ctLen > 3) storageBytes += Math.max(0, Math.floor(((ctLen - 3) * 3) / 4) - 28);
+      if (typeof row.path === "string" && row.path.startsWith("domains/")) storageDomains += 1;
+    }
+    const storagePaths = rows.length;
+    const iconBytes = Math.max(0, Number(account.icon_bytes) || 0);
+    const accountInfoBytes = encoder.encode(typeof account.account_info === "string" ? account.account_info : "").length;
+
+    const usedChars = legacyChars + storageChars;
+    const usedBytes = legacyBytes + storageBytes + iconBytes + accountInfoBytes;
+    const limitChars = MAX_DATA_CHARS;
+    const percent = limitChars > 0 ? Math.min(100, Math.round((usedChars / limitChars) * 1000) / 10) : 0;
+    return jsonResponse({
+      ok: true,
+      usage: {
+        usedChars,
+        usedBytes,
+        limitChars,
+        // Sentaro's per-account capacity is defined in characters by CONFIG.maxDataChars = 200,000.
+        // limitBytes mirrors the same upper bound as a byte allowance for byte-based displays.
+        limitBytes: limitChars,
+        percent,
+        domains: legacyDomains + storageDomains,
+        items: storagePaths + legacyDomains,
+        legacyDataChars: legacyChars,
+        legacyDataBytes: legacyBytes,
+        legacyDomains,
+        storageChars,
+        storageBytes,
+        storagePaths,
+        storageDomains,
+        iconBytes,
+        accountInfoBytes,
+        limits: {
+          maxDataChars: MAX_DATA_CHARS,
+          maxStorageValueChars: MAX_STORAGE_VALUE_CHARS,
+          maxStoragePaths: MAX_STORAGE_PATHS,
+          maxIconBytes: MAX_ICON_BYTES,
+          maxNameLength: MAX_NAME_LENGTH,
+        },
+      },
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Entry point
   // -------------------------------------------------------------------------
 
@@ -747,6 +1055,11 @@ export function createArtichokeExtension() {
         case "/v1/artichoke/data": return await handleData(env, body);
         case "/v1/artichoke/migrate": return await handleAutoMigrate(env, body);
         case "/v1/artichoke/revoke": return await handleRevoke(env, body);
+        case "/v1/artichoke/account/profile": return await handleAccountProfile(env, body);
+        case "/v1/artichoke/account/password": return await handleAccountPassword(env, body);
+        case "/v1/artichoke/account/logout-all": return await handleAccountLogoutAll(env, body);
+        case "/v1/artichoke/account/delete": return await handleAccountDelete(env, body);
+        case "/v1/artichoke/account/usage": return await handleAccountUsage(env, body);
         default: throw new ExtError(404, "not_found", "Endpoint not found.");
       }
     } catch (error) {

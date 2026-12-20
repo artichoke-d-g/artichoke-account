@@ -1426,6 +1426,213 @@ async function handleClientMigrate(request, env) {
   return jsonResponse({ ok: true, ...meta, migration: meta });
 }
 
+// ---------------------------------------------------------------------------
+// Account management (password change, display name, logout-all, delete, info/usage)
+// All endpoints require a valid token_id + decrypt_key (authTokenCredentials).
+// The series (Sentaro) holds the password hashes and account_info, so password verification and
+// mutation happen there over the HMAC channel; the central Worker then revokes/cleans its own rows.
+// None of these endpoints write to request_dedup, and no password is ever stored or audited.
+// ---------------------------------------------------------------------------
+
+async function callAccountSeries(env, series, path, payload) {
+  try {
+    return await callSeriesOnce(env, series, "POST", path, payload);
+  } catch {
+    throw new ApiError(502, "series_unavailable", "The series server could not be reached.");
+  }
+}
+
+function seriesAccountError(res, fallbackMessage = "The request could not be completed.") {
+  const code = res.json?.error?.code || (res.status >= 500 ? "series_error" : "series_rejected");
+  const message = res.json?.error?.message || fallbackMessage;
+  if (code === "invalid_current_password") return new ApiError(401, "invalid_current_password", "Current password is incorrect.");
+  if (res.status >= 400 && res.status < 500) return new ApiError(res.status, code, message);
+  return new ApiError(502, code, message);
+}
+
+// Revoke every token of the account on the central side (active/pending → revoked, hash revoked on
+// every series, ciphertext erased). Returns how many tokens were still active/pending.
+async function revokeAllTokensForUser(env, userId, reason, now) {
+  const rows = (await env.DB.prepare("SELECT token_id, user_id, series_id, token_hash, status FROM tokens WHERE user_id = ?").bind(userId).all()).results || [];
+  const active = rows.filter((t) => t.status === "active" || t.status === "pending");
+  for (const t of active) {
+    await revokeHashOnSeries(env, t, { action: "revoke" });
+    await revokeTokenRow(env, t.token_id, reason, now);
+  }
+  await env.DB.prepare("UPDATE tokens SET token_ciphertext = NULL WHERE user_id = ?").bind(userId).run();
+  return active.length;
+}
+
+// Revoke every central SSO session of the account and invalidate every still-unused handoff code
+// that belongs to those sessions (no SSO login keeps working afterwards).
+async function revokeAllSsoSessionsForUser(env, userId, reason, now) {
+  const sessions = (await env.DB.prepare("SELECT * FROM sso_sessions WHERE user_id = ?").bind(userId).all()).results || [];
+  const count = await revokeSsoSessions(env, sessions, reason);
+  for (const s of sessions) {
+    await env.DB.prepare("UPDATE sso_handoff_codes SET used_at = ? WHERE sso_session_id = ? AND used_at IS NULL").bind(now, s.session_id).run();
+  }
+  return count;
+}
+
+// POST /v1/account/info — display name + Sentaro usage/limits for the logged-in account.
+async function handleAccountInfo(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const series = await getSeries(env, rec.series_id);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const [profileRes, usageRes] = await Promise.all([
+    callAccountSeries(env, series, "/v1/artichoke/account/profile", { id: rec.user_id, action: "get" }),
+    callAccountSeries(env, series, "/v1/artichoke/account/usage", { id: rec.user_id }),
+  ]);
+  if (!(profileRes.status >= 200 && profileRes.status < 300 && profileRes.json && profileRes.json.ok === true)) {
+    if (profileRes.status === 404) throw new ApiError(404, "account_not_found", "Account not found.");
+    throw seriesAccountError(profileRes, "Could not load the account profile.");
+  }
+  if (!(usageRes.status >= 200 && usageRes.status < 300 && usageRes.json && usageRes.json.ok === true)) {
+    throw seriesAccountError(usageRes, "Could not load the account usage.");
+  }
+  const account = profileRes.json.account || {};
+  return jsonResponse({
+    ok: true,
+    account: {
+      id: rec.user_id,
+      name: typeof account.name === "string" && account.name ? account.name : rec.user_id,
+      iconMimeType: account.iconMimeType ?? null,
+    },
+    usage: usageRes.json.usage || null,
+    series_id: rec.series_id,
+    login_mode: rec.login_mode || null,
+  });
+}
+
+// POST /v1/account/name { name } — update the display name (stored in the series account_info).
+async function handleAccountName(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name) throw new ApiError(400, "invalid_name", "Name cannot be empty.");
+  if ([...name].length > 80) throw new ApiError(400, "invalid_name", "Name must be 80 characters or fewer.");
+  const series = await getSeries(env, rec.series_id);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const res = await callAccountSeries(env, series, "/v1/artichoke/account/profile", { id: rec.user_id, action: "update", name });
+  if (!(res.status >= 200 && res.status < 300 && res.json && res.json.ok === true)) {
+    throw seriesAccountError(res, "Could not update the account name.");
+  }
+  const account = res.json.account || {};
+  await audit(env, "account.name_changed", { user_id: rec.user_id, token_id: rec.token_id, detail: { series_id: rec.series_id } });
+  return jsonResponse({
+    ok: true,
+    account: { id: rec.user_id, name: typeof account.name === "string" && account.name ? account.name : name, iconMimeType: account.iconMimeType ?? null },
+  });
+}
+
+// POST /v1/account/password { current_password, new_password }
+// The series verifies the current password, stores new hashes and revokes its own tokens; the
+// central Worker then revokes every token and every SSO session of the account.
+async function handleAccountPassword(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const currentPassword = typeof body.current_password === "string" ? body.current_password : "";
+  const newPassword = typeof body.new_password === "string" ? body.new_password : "";
+  if (!currentPassword) throw new ApiError(400, "current_password_required", "Current password is required.");
+  const length = [...newPassword].length;
+  if (length < 8 || length > 128) throw new ApiError(400, "invalid_password", "Password must be 8-128 characters.");
+  if (currentPassword === newPassword) throw new ApiError(400, "same_password", "New password must be different.");
+  const series = await getSeries(env, rec.series_id);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const res = await callAccountSeries(env, series, "/v1/artichoke/account/password", {
+    id: rec.user_id, current_password: currentPassword, new_password: newPassword,
+  });
+  if (!(res.status >= 200 && res.status < 300 && res.json && res.json.ok === true && res.json.password_changed === true)) {
+    throw seriesAccountError(res, "Password could not be changed.");
+  }
+  const now = nowMs();
+  const tokensRevoked = await revokeAllTokensForUser(env, rec.user_id, "password_changed", now);
+  const sessionsRevoked = await revokeAllSsoSessionsForUser(env, rec.user_id, "password_changed", now);
+  await audit(env, "account.password_changed", {
+    user_id: rec.user_id, token_id: rec.token_id,
+    detail: { series_id: rec.series_id, tokens_revoked: tokensRevoked, sso_sessions_revoked: sessionsRevoked },
+  });
+  const response = jsonResponse({ ok: true, password_changed: true, tokens_revoked: tokensRevoked, sso_sessions_revoked: sessionsRevoked });
+  response.headers.append("Set-Cookie", clearSsoCookieHeader());
+  return response;
+}
+
+// POST /v1/account/logout-all — revoke every token of every series, every SSO session, every
+// handoff code, and ask each series to clear its 0F8 sessions (`token='[]'`). Clears this cookie.
+async function handleAccountLogoutAll(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const now = nowMs();
+  const tokensRevoked = await revokeAllTokensForUser(env, rec.user_id, "logout_all", now);
+  const seriesList = await listSeries(env, { enabledOnly: true });
+  const seriesResults = [];
+  for (const s of seriesList) {
+    try {
+      const res = await callSeriesOnce(env, s, "POST", "/v1/artichoke/account/logout-all", { id: rec.user_id });
+      seriesResults.push({ series_id: s.series_id, ok: res.status >= 200 && res.status < 300 && !!(res.json && res.json.ok === true), status: res.status });
+    } catch {
+      seriesResults.push({ series_id: s.series_id, ok: false, status: 0 });
+    }
+  }
+  const sessionsRevoked = await revokeAllSsoSessionsForUser(env, rec.user_id, "logout_all", now);
+  await audit(env, "account.logout_all", {
+    user_id: rec.user_id, token_id: rec.token_id,
+    detail: { series_id: rec.series_id, tokens_revoked: tokensRevoked, sso_sessions_revoked: sessionsRevoked },
+  });
+  const response = jsonResponse({ ok: true, logged_out_all: true, tokens_revoked: tokensRevoked, sso_sessions_revoked: sessionsRevoked, series_results: seriesResults });
+  response.headers.append("Set-Cookie", clearSsoCookieHeader());
+  return response;
+}
+
+// POST /v1/account/delete { password } — the series verifies the password and deletes the account
+// and its storage; the central Worker then removes every row that belongs to this account
+// (passkeys, challenges, tokens, SSO sessions, handoff codes, issued links, dedup, sync logs,
+// retry rows, token recovery flags and audit rows). Clears this cookie.
+async function handleAccountDelete(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!password) throw new ApiError(400, "password_required", "Password is required.");
+  const series = await getSeries(env, rec.series_id);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const res = await callAccountSeries(env, series, "/v1/artichoke/account/delete", { id: rec.user_id, password });
+  if (!(res.status >= 200 && res.status < 300 && res.json && res.json.ok === true && res.json.deleted === true)) {
+    throw seriesAccountError(res, "Account could not be deleted.");
+  }
+  const userId = rec.user_id;
+  // Best-effort: tell every series to drop this account's token hashes (other than the owning one).
+  const tokenRows = (await env.DB.prepare("SELECT token_id, user_id, series_id, token_hash FROM tokens WHERE user_id = ?").bind(userId).all()).results || [];
+  for (const t of tokenRows) {
+    try { await revokeHashOnSeries(env, t, { action: "revoke" }); } catch { /* the account itself is already deleted */ }
+  }
+  const deletes = [
+    "DELETE FROM sso_handoff_codes WHERE sso_session_id IN (SELECT session_id FROM sso_sessions WHERE user_id = ?)",
+    "DELETE FROM sso_issued_tokens WHERE session_id IN (SELECT session_id FROM sso_sessions WHERE user_id = ?) OR token_id IN (SELECT token_id FROM tokens WHERE user_id = ?)",
+    "DELETE FROM request_dedup WHERE token_id IN (SELECT token_id FROM tokens WHERE user_id = ?)",
+    "DELETE FROM series_sync_log WHERE token_id IN (SELECT token_id FROM tokens WHERE user_id = ?)",
+    "DELETE FROM token_retries WHERE old_token_id IN (SELECT token_id FROM tokens WHERE user_id = ?) OR issued_token_id IN (SELECT token_id FROM tokens WHERE user_id = ?)",
+    "DELETE FROM recovery_flags WHERE scope = 'token' AND target IN (SELECT token_id FROM tokens WHERE user_id = ?)",
+    "DELETE FROM webauthn_challenges WHERE user_id = ?",
+    "DELETE FROM passkeys WHERE user_id = ?",
+    "DELETE FROM sso_sessions WHERE user_id = ?",
+    "DELETE FROM tokens WHERE user_id = ?",
+    "DELETE FROM audit_log WHERE user_id = ?",
+  ];
+  let deletedRows = 0;
+  for (const sql of deletes) {
+    const paramCount = (sql.match(/\?/g) || []).length;
+    const params = Array.from({ length: paramCount }, () => userId);
+    const r = await env.DB.prepare(sql).bind(...params).run();
+    deletedRows += Number(r?.meta?.changes || 0);
+  }
+  // Audit the deletion without the account id so no row for this account remains anywhere.
+  await audit(env, "account.deleted", { detail: { series_id: rec.series_id, series_deleted: true } });
+  const response = jsonResponse({ ok: true, deleted: true, deleted_rows: deletedRows });
+  response.headers.append("Set-Cookie", clearSsoCookieHeader());
+  return response;
+}
+
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -1457,6 +1664,11 @@ async function route(request, env, ctx) {
   if (method === "POST" && path === "/v1/sso/exchange") return handleSsoExchange(request, env);
   if (method === "GET" && path === "/v1/sso/session") return handleSsoSession(request, env);
   if (method === "POST" && path === "/v1/artichoke/migrate") return handleClientMigrate(request, env);
+  if (method === "POST" && path === "/v1/account/info") return handleAccountInfo(request, env);
+  if (method === "POST" && path === "/v1/account/name") return handleAccountName(request, env);
+  if (method === "POST" && path === "/v1/account/password") return handleAccountPassword(request, env);
+  if (method === "POST" && path === "/v1/account/logout-all") return handleAccountLogoutAll(request, env);
+  if (method === "POST" && path === "/v1/account/delete") return handleAccountDelete(request, env);
   if (method === "POST" && path === "/v1/token/renew") return handleRenew(request, env);
   if (method === "POST" && path === "/v1/token/reissue") return handleReissue(request, env);
   if (method === "POST" && path === "/v1/data") return handleData(request, env, ctx);

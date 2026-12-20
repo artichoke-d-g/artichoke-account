@@ -26,6 +26,15 @@ class App {
     UI.set("gateStatus", "")
     UI.set("passkeyStatus", "")
     UI.set("securityStatus", "")
+    UI.set("profileStatus", "")
+    UI.set("passwordStatus", "")
+    UI.set("logoutAllStatus", "")
+    UI.set("deleteStatus", "")
+    UI.set("usageSummary", "使用量を読み込んでいます…")
+    UI.set("usageDetail", "")
+    UI.set("usageStatus", "")
+    UI.hide("logoutAllConfirm")
+    UI.hide("deleteConfirm")
   }
 
   static networkText() {
@@ -145,7 +154,12 @@ class App {
     UI.hide("gate")
     UI.show("shell")
     UI.show("mobileNav")
+    UI.set("profileStatus", "")
+    UI.set("passwordStatus", "")
+    UI.set("logoutAllStatus", "")
+    UI.set("deleteStatus", "")
     showView("home")
+    loadAccountInfo()
   }
 
   showGate(message) {
@@ -187,12 +201,29 @@ class App {
     if (name == "security") {
       UI.show("viewSecurity")
       UI.set("securityStatus", "")
+      UI.set("passwordStatus", "")
+      UI.set("logoutAllStatus", "")
+      UI.set("deleteStatus", "")
+      UI.set("currentPassword", "")
+      UI.set("newPassword", "")
+      UI.set("confirmPassword", "")
+      UI.set("deletePassword", "")
+      resetSecurityConfirms()
       loadPasskeys()
     } else if (name == "privacy") {
       UI.show("viewPrivacy")
+      loadAccountInfo()
     } else {
       UI.show("viewHome")
     }
+  }
+
+  // 「すべてのデバイスからログアウト」「アカウントを削除」の確認行を閉じて元のボタンに戻す。
+  resetSecurityConfirms() {
+    UI.hide("logoutAllConfirm")
+    UI.show("logoutAllBtn")
+    UI.hide("deleteConfirm")
+    UI.show("deleteAccountBtn")
   }
 
   goHome() {
@@ -337,6 +368,201 @@ class App {
   }
 
   // ------------------------------------------------------------------
+  // アカウント管理（表示名・パスワード・全デバイスログアウト・削除・保存容量）
+  // ------------------------------------------------------------------
+
+  loadAccountInfo() {
+    if (!_logged) return
+    bridgeCall("accountinfo", "", "onAccountInfoResult", "onAccountInfoError")
+  }
+
+  onAccountInfoError(message) {
+    if (!_logged) return
+    UI.set("usageStatus", App.networkText())
+    UI.set("profileStatus", App.networkText())
+  }
+
+  onAccountInfoResult(body) {
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("usageStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["name"] != null) UI.set("profileName", m["name"])
+    if (m["usageSummary"] != null) UI.set("usageSummary", m["usageSummary"])
+    if (m["usageDetail"] != null) UI.set("usageDetail", m["usageDetail"])
+    if (m["usageChars"] != null) {
+      var n = Num.fromString(m["usageChars"])
+      if (n != null) UI.set("usageValue", n)
+    }
+    UI.set("usageStatus", "")
+  }
+
+  saveDisplayName() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("profileStatus", "保存しています…")
+    bridgeCall("chgname", "", "onDisplayNameResult", "onDisplayNameError")
+  }
+
+  onDisplayNameError(message) {
+    _busy = false
+    if (_logged) UI.set("profileStatus", App.networkText())
+  }
+
+  onDisplayNameResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("profileStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["name"] != null) UI.set("profileName", m["name"])
+    UI.set("displayNameInput", "")
+    if (m["message"] != null) UI.set("profileStatus", m["message"])
+  }
+
+  changePassword() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("passwordStatus", "変更しています…")
+    // ホストが入力値を読み取った直後に画面と状態から消す（パスワードを残さない）。
+    bridgeCall("changepw", "", "onChangePasswordResult", "onChangePasswordError")
+    UI.set("currentPassword", "")
+    UI.set("newPassword", "")
+    UI.set("confirmPassword", "")
+  }
+
+  onChangePasswordError(message) {
+    _busy = false
+    if (_logged) UI.set("passwordStatus", App.networkText())
+  }
+
+  onChangePasswordResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("passwordStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["logged"] == "0") {
+      // パスワード変更で全トークンが失効した：入口へ戻して再ログインを案内する。
+      _view = "home"
+      showGate(m["message"])
+      return
+    }
+    if (m["message"] != null) UI.set("passwordStatus", m["message"])
+  }
+
+  askLogoutAll() {
+    if (_busy || !_logged) return
+    UI.set("logoutAllStatus", "")
+    UI.hide("logoutAllBtn")
+    UI.show("logoutAllConfirm")
+  }
+
+  cancelLogoutAll() {
+    UI.hide("logoutAllConfirm")
+    UI.show("logoutAllBtn")
+  }
+
+  confirmLogoutAll() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("logoutAllStatus", "ログアウトしています…")
+    bridgeCall("logoutall", "", "onLogoutAllResult", "onLogoutAllError")
+  }
+
+  onLogoutAllError(message) {
+    _busy = false
+    if (!_logged) return
+    resetSecurityConfirms()
+    UI.set("logoutAllStatus", App.networkText())
+  }
+
+  onLogoutAllResult(body) {
+    _busy = false
+    resetSecurityConfirms()
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("logoutAllStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    _view = "home"
+    showGate(m["message"])
+  }
+
+  askDeleteAccount() {
+    if (_busy || !_logged) return
+    UI.set("deleteStatus", "")
+    UI.hide("deleteAccountBtn")
+    UI.show("deleteConfirm")
+  }
+
+  cancelDeleteAccount() {
+    UI.hide("deleteConfirm")
+    UI.show("deleteAccountBtn")
+  }
+
+  confirmDeleteAccount() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("deleteStatus", "削除しています…")
+    // ホストがパスワードを読み取った直後に画面と状態から消す。
+    bridgeCall("deleteacct", "", "onDeleteAccountResult", "onDeleteAccountError")
+    UI.set("deletePassword", "")
+  }
+
+  onDeleteAccountError(message) {
+    _busy = false
+    if (!_logged) return
+    resetSecurityConfirms()
+    UI.set("deleteStatus", App.networkText())
+  }
+
+  onDeleteAccountResult(body) {
+    _busy = false
+    resetSecurityConfirms()
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("deleteStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    _view = "home"
+    showGate(m["message"])
+  }
+
+  // ------------------------------------------------------------------
   // ログアウト
   // ------------------------------------------------------------------
 
@@ -398,6 +624,7 @@ class App {
       UI.show("shell")
       UI.show("mobileNav")
       UI.hide("passkeyList")
+      resetSecurityConfirms()
       showView(_view)
     } else {
       UI.hide("shell")

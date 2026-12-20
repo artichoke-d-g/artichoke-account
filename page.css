@@ -284,6 +284,58 @@ body > header > a { color: #000; }
 #app-root [data-mb-id="migrateStatus"],
 #app-root [data-mb-id="securityStatus"] { color: #0B5D60; line-height: 1.6; min-height: 1.4em; }
 
+/* ---------- アカウント管理：表示名・パスワード・全ログアウト・削除・保存容量 ---------- */
+
+#app-root [data-mb-id="profileCard"],
+#app-root [data-mb-id="passwordCard"],
+#app-root [data-mb-id="logoutAllCard"],
+#app-root [data-mb-id="deleteCard"],
+#app-root [data-mb-id="usageCard"] { gap: 10px; padding: 22px; }
+
+#app-root [data-mb-id="profileNameRow"] { align-items: baseline; gap: 10px; flex-wrap: wrap; }
+#app-root [data-mb-id="profileNameLabel"] { color: var(--mb-on-surface-variant); }
+#app-root [data-mb-id="profileName"] { font-weight: 600; color: #202124; overflow-wrap: anywhere; }
+
+#app-root [data-mb-id="profileCard"] .mb-input,
+#app-root [data-mb-id="passwordCard"] .mb-input,
+#app-root [data-mb-id="deleteCard"] .mb-input { background: #F1F4F5; }
+#app-root [data-mb-id="profileCard"] .mb-input:focus,
+#app-root [data-mb-id="passwordCard"] .mb-input:focus,
+#app-root [data-mb-id="deleteCard"] .mb-input:focus { background: #ECF1F2; }
+
+#app-root [data-mb-id="displayNameTitle"],
+#app-root [data-mb-id="currentPasswordLabel"],
+#app-root [data-mb-id="newPasswordLabel"],
+#app-root [data-mb-id="confirmPasswordLabel"],
+#app-root [data-mb-id="deletePasswordLabel"] { color: #3c4043; font-weight: 500; margin-top: 6px; }
+
+#app-root [data-mb-id="profileStatus"],
+#app-root [data-mb-id="passwordStatus"],
+#app-root [data-mb-id="logoutAllStatus"] { color: #0B5D60; line-height: 1.6; min-height: 1.4em; }
+#app-root [data-mb-id="deleteStatus"] { color: #B3261E; line-height: 1.6; min-height: 1.4em; }
+
+/* 危険な操作の確認行 */
+#app-root [data-mb-id="logoutAllConfirm"],
+#app-root [data-mb-id="deleteConfirm"] { gap: 8px; padding: 12px 14px; border-radius: 14px; background: #F7F9FA; }
+#app-root [data-mb-id="deleteConfirm"] { background: #FDF3F2; }
+#app-root [data-mb-id="logoutAllConfirmText"],
+#app-root [data-mb-id="deleteConfirmText"] { color: #202124; font-weight: 500; }
+#app-root [data-mb-id="logoutAllConfirmRow"],
+#app-root [data-mb-id="deleteConfirmRow"] { gap: 10px; }
+
+#app-root [data-mb-id="deleteAccountBtn"],
+#app-root [data-mb-id="deleteAccountBtn"] .mb-symbol { color: #B3261E; }
+#app-root [data-mb-id="deleteAccountBtn"] { box-shadow: inset 0 0 0 1px #E3B4B0; }
+#app-root [data-mb-id="deleteAccountBtn"]:hover { background: #FDF3F2; box-shadow: inset 0 0 0 1px #D79A95; }
+#app-root [data-mb-id="deleteConfirmBtn"] { background: #C5221F !important; color: #fff !important; }
+#app-root [data-mb-id="deleteConfirmBtn"]:hover { background: #A50E0E !important; }
+
+/* Sentaro の保存容量 */
+#app-root [data-mb-id="usageCard"] .mb-progress { width: 100%; }
+#app-root [data-mb-id="usageSummary"] { font-weight: 500; color: #202124; }
+#app-root [data-mb-id="usageDetail"] { color: var(--mb-on-surface-variant); line-height: 1.6; }
+#app-root [data-mb-id="usageStatus"] { color: #0B5D60; line-height: 1.6; min-height: 1.4em; }
+
 /* ---------- 詳細・開発者向け画面（developer.ui） ---------- */
 
 #app-root .mb-window-bar {
@@ -445,6 +497,8 @@ body > header > a { color: #000; }
   #app-root [data-mb-id="devPasskeyCard"],
   #app-root [data-mb-id="devMigrateCard"],
   #app-root [data-mb-id="devStorageCard"] { padding: 18px; }
+  #app-root [data-mb-id="profileCard"],
+  #app-root [data-mb-id="usageCard"] { padding: 18px; }
   #app-root [data-mb-id="devMetaGrid"] { grid-template-columns: minmax(0, 1fr) !important; gap: 2px; }
   #app-root [data-mb-id^="devLb"] { margin-top: 8px; }
   #app-root [data-mb-id="devLbAccount"] { margin-top: 0; }

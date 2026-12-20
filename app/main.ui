@@ -46,6 +46,22 @@
 
           <text id="homeLead" size="15">ここでは、ログインの安全性と保存しているデータを確認・管理できます。下のカードから目的の項目を選んでください。</text>
 
+          <card id="profileCard" spacing="10">
+            <row id="profileCardHead" spacing="10">
+              <icon name="person" size="24"/>
+              <text id="profileCardTitle" size="18">アカウント名（表示名）</text>
+            </row>
+            <text id="profileCardText" size="13">Artichoke のサービスで表示される名前です。</text>
+            <row id="profileNameRow" spacing="8">
+              <text id="profileNameLabel" size="13">現在のアカウント名</text>
+              <text id="profileName" bind="profileName" size="16">—</text>
+            </row>
+            <text id="displayNameTitle" size="13">新しいアカウント名</text>
+            <input id="displayNameInput" bind="displayNameInput" placeholder="例: せんたろう"/>
+            <button id="displayNameSave" variant="filled" size="m" on-click="saveDisplayName">アカウント名を保存</button>
+            <text id="profileStatus" bind="profileStatus" size="13"></text>
+          </card>
+
           <grid id="homeCards" columns="2" spacing="16">
             <card id="cardSecurity" spacing="0">
               <row id="cardSecurityIcon" spacing="0">
@@ -82,6 +98,22 @@
             <text id="loginCardText" size="13">このアカウントには、パスワードまたはパスキーでログインできます。</text>
           </card>
 
+          <card id="passwordCard" spacing="10">
+            <row id="passwordCardHead" spacing="10">
+              <icon name="lock" size="24"/>
+              <text id="passwordCardTitle" size="18">パスワードの変更</text>
+            </row>
+            <text id="passwordCardText" size="13">現在のパスワードと新しいパスワードを入力してください。変更すると、ほかの端末のログインもすべて解除されます。</text>
+            <text id="currentPasswordLabel" size="13">現在のパスワード</text>
+            <input id="currentPassword" bind="currentPassword" placeholder="現在のパスワード"/>
+            <text id="newPasswordLabel" size="13">新しいパスワード（8 文字以上）</text>
+            <input id="newPassword" bind="newPassword" placeholder="新しいパスワード"/>
+            <text id="confirmPasswordLabel" size="13">新しいパスワード（確認）</text>
+            <input id="confirmPassword" bind="confirmPassword" placeholder="もう一度入力"/>
+            <button id="changePasswordBtn" variant="filled" size="m" on-click="changePassword">パスワードを変更</button>
+            <text id="passwordStatus" bind="passwordStatus" size="13"></text>
+          </card>
+
           <card id="passkeyCard" spacing="10">
             <row id="passkeyCardHead" spacing="10">
               <icon name="key" size="24"/>
@@ -106,6 +138,42 @@
             <button id="logoutBtn" variant="outlined" size="m" on-click="logout">ログアウト</button>
             <text id="securityStatus" bind="securityStatus" size="13"></text>
           </card>
+
+          <card id="logoutAllCard" spacing="10">
+            <row id="logoutAllCardHead" spacing="10">
+              <icon name="logout" size="24"/>
+              <text id="logoutAllCardTitle" size="18">すべてのデバイスからログアウト</text>
+            </row>
+            <text id="logoutAllCardText" size="13">このアカウントにログインしているすべての端末と Artichoke のサービスからログアウトします。</text>
+            <button id="logoutAllBtn" variant="outlined" size="m" on-click="askLogoutAll">すべてのデバイスからログアウト</button>
+            <column id="logoutAllConfirm" spacing="8">
+              <text id="logoutAllConfirmText" size="13">本当にすべてのデバイスからログアウトしますか？</text>
+              <row id="logoutAllConfirmRow" spacing="10">
+                <button id="logoutAllCancel" variant="text" size="m" on-click="cancelLogoutAll">キャンセル</button>
+                <button id="logoutAllConfirmBtn" variant="filled" size="m" on-click="confirmLogoutAll">ログアウトする</button>
+              </row>
+            </column>
+            <text id="logoutAllStatus" bind="logoutAllStatus" size="13"></text>
+          </card>
+
+          <card id="deleteCard" spacing="10">
+            <row id="deleteCardHead" spacing="10">
+              <icon name="delete" size="24"/>
+              <text id="deleteCardTitle" size="18">アカウントを削除</text>
+            </row>
+            <text id="deleteCardText" size="13">アカウントを削除すると、ログイン情報、パスキー、Sentaro に保存しているデータを含むすべてのデータが削除され、元に戻せません。</text>
+            <text id="deletePasswordLabel" size="13">現在のパスワード</text>
+            <input id="deletePassword" bind="deletePassword" placeholder="現在のパスワード"/>
+            <button id="deleteAccountBtn" variant="outlined" size="m" icon="delete" on-click="askDeleteAccount">アカウントを削除</button>
+            <column id="deleteConfirm" spacing="8">
+              <text id="deleteConfirmText" size="13">この操作は取り消せません。本当にアカウントを削除しますか？</text>
+              <row id="deleteConfirmRow" spacing="10">
+                <button id="deleteCancel" variant="text" size="m" on-click="cancelDeleteAccount">キャンセル</button>
+                <button id="deleteConfirmBtn" variant="filled" size="m" on-click="confirmDeleteAccount">削除する</button>
+              </row>
+            </column>
+            <text id="deleteStatus" bind="deleteStatus" size="13"></text>
+          </card>
         </column>
 
         <!-- データとプライバシー -->
@@ -114,6 +182,18 @@
             <text id="privacyTitle" size="28">データとプライバシー</text>
             <text id="privacyLead" size="14">保存しているデータと、その扱いについて確認できます。</text>
           </column>
+
+          <card id="usageCard" spacing="10">
+            <row id="usageCardHead" spacing="10">
+              <icon name="data" size="24"/>
+              <text id="usageCardTitle" size="18">Sentaro の保存容量</text>
+            </row>
+            <text id="usageCardText" size="13">Sentaro に保存しているデータの使用量と上限です。</text>
+            <progress id="usageProgress" variant="linear" max="200000" value="0" bind="usageValue"/>
+            <text id="usageSummary" bind="usageSummary" size="14">使用量を読み込んでいます…</text>
+            <text id="usageDetail" bind="usageDetail" size="13"></text>
+            <text id="usageStatus" bind="usageStatus" size="13"></text>
+          </card>
 
           <card id="migrateCard" spacing="10">
             <row id="migrateCardHead" spacing="10">

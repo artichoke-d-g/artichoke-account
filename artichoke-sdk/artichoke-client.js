@@ -492,6 +492,55 @@ export class ArtichokeClient {
     return res.passkeys || [];
   }
 
+  // ---- account management (display name, password, logout-all, delete) ---------------
+
+  async _accountPost(path, extra = {}, { endSession = false } = {}) {
+    const c = this.loadCredentials();
+    if (!c) throw new ArtichokeError("not_logged_in", "Login required.");
+    try {
+      const res = await this._post(path, { id: c.id, token_id: c.token_id, decrypt_key: c.decrypt_key, ...extra });
+      if (endSession) {
+        // The server revoked every token (and SSO session) of this account: drop the device copy
+        // and keep automatic redirect SSO off in this tab until the user signs in again.
+        this.clearCredentials();
+        this._setLoggedOutFlag();
+      }
+      return res;
+    } catch (err) {
+      if (err instanceof ArtichokeError && ["token_revoked", "token_expired", "invalid_token", "token_rejected", "invalid_decrypt_key"].includes(err.code)) {
+        this.clearCredentials();
+        err.needRelogin = true;
+      }
+      throw err;
+    }
+  }
+
+  // Account info: display name + Sentaro usage/limits.
+  async getAccountInfo() {
+    return this._accountPost("/v1/account/info");
+  }
+
+  // Change the account display name.
+  async updateDisplayName(name) {
+    return this._accountPost("/v1/account/name", { name });
+  }
+
+  // Change the password. On success every token and SSO session of the account is revoked, so the
+  // device credentials are cleared and the user signs in again with the new password.
+  async changePassword(currentPassword, newPassword) {
+    return this._accountPost("/v1/account/password", { current_password: currentPassword, new_password: newPassword }, { endSession: true });
+  }
+
+  // Log out every device and service of this account (revokes all tokens and SSO sessions).
+  async logoutAllDevices() {
+    return this._accountPost("/v1/account/logout-all", {}, { endSession: true });
+  }
+
+  // Delete the account (password confirmation required on the server). Irreversible.
+  async deleteAccount(password) {
+    return this._accountPost("/v1/account/delete", { password }, { endSession: true });
+  }
+
   // ---- login via the Worker-hosted login screen (/login) ---------------------
 
   _presentLoginUI(nonce, presentation, seriesId, loginMode, timeoutMs, tab = "login") {
