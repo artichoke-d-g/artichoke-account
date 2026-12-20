@@ -15,7 +15,7 @@
       <text id="gateStatus" bind="gateStatus" size="13"></text>
       <row id="gateTrust" spacing="6">
         <icon name="lock" size="16"/>
-        <text id="gateTrustText" size="12">パスワードは暗号化して保存され、復号キーはこの端末にだけ保存されます。</text>
+        <text id="gateTrustText" size="12">パスワードは暗号化して安全に保存され、ほかの人に読まれることはありません。</text>
       </row>
     </column>
 
