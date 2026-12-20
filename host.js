@@ -504,6 +504,19 @@ function placeCommonFooter() {
   if (footer.parentElement !== host) host.appendChild(footer);
 }
 
+// 共通 headerv2.js の「Account」リンクは Artichoke トップ（root）を指しているままなので、
+// このページではアカウント管理画面自身へ向ける（見た目は共通ヘッダーのまま）。
+function normalizeCommonHeader() {
+  const header = document.querySelector("body > header");
+  if (!header) return;
+  for (const a of header.querySelectorAll(":scope > a")) {
+    const label = (a.textContent || "").trim();
+    if (label === "Account" && a.getAttribute("href") === "https://artichoke-d-g.github.io/") {
+      a.setAttribute("href", "https://artichoke-d-g.github.io/artichoke-account/");
+    }
+  }
+}
+
 // 「詳細・開発者向け」画面がマウントされたら Wren に知らせ、詳細データを読み込ませる。
 let announcedDeveloperScreen = null;
 function announceDeveloperScreen() {
@@ -535,6 +548,7 @@ function watchCommonChrome() {
   let queued = false;
   const run = () => {
     queued = false;
+    normalizeCommonHeader();
     placeCommonFooter();
     announceDeveloperScreen();
     announceMainScreen();

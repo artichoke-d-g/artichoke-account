@@ -50,6 +50,8 @@ test("host: 52px header top inset, common footer placement and developer screen 
   assert.match(host, /callAppWithString\("onMainScreenMounted"/);
   assert.match(host, /location\.hash !== "#developer"/);
   assert.match(host, /runtime\.navigate\("developer"\)/);
+  assert.match(host, /function normalizeCommonHeader\(\)/);
+  assert.match(host, /a\.setAttribute\("href", "https:\/\/artichoke-d-g\.github\.io\/artichoke-account\/"\)/);
 });
 
 test("developer.html is a light redirect to ./#developer", async () => {
