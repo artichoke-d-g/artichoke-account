@@ -58,6 +58,7 @@ function sessionLines(extra = []) {
     line("id", creds.id),
     line("initial", initialOf(creds.id)),
     line("loginMode", creds.login_mode || "password"),
+    line("seriesId", creds.series_id || ""),
     ...extra,
   ]);
 }
@@ -163,7 +164,7 @@ function formatBytes(value) {
 //    shows a short notice instead of failing.
 function accountInfoLines(account, usage, seriesIdRaw) {
   const seriesId = typeof seriesIdRaw === "string" ? seriesIdRaw.trim() : "";
-  const seriesName = seriesId === "sentaro" ? "Sentaro" : seriesId === "sk" ? "SK" : (seriesId || "系列");
+  const seriesName = seriesId === "sentaro" ? "Sentaro" : seriesId === "sk" ? "SK Hub" : (seriesId || "このサービス");
   const name = account && typeof account.name === "string" && account.name ? account.name : "";
   const hasUsage = !!usage && typeof usage === "object" && !Array.isArray(usage);
   if (!hasUsage) {
@@ -444,8 +445,8 @@ function devSessionLines(extra = []) {
   if (!creds) return okLines([line("logged", "0"), ...extra]);
   const failed = Array.isArray(creds.failed_series) ? creds.failed_series : [];
   const sync = creds.degraded
-    ? `一部の系列と未同期（${failed.join(", ") || "不明"}）`
-    : "同期済み（全系列）";
+    ? `一部のサービスと未同期（${failed.join(", ") || "不明"}）`
+    : "同期済み（すべて）";
   return okLines([
     line("logged", "1"),
     line("id", creds.id || "—"),
@@ -719,7 +720,7 @@ function ensureFooterPolicyLinks(footer) {
   const note = document.createElement("div");
   note.className = "acct-footer-policies";
   const intro = document.createElement("span");
-  intro.textContent = "Artichoke Account は各系列の規約に従います: ";
+  intro.textContent = "Artichoke Account は各サービスの規約に従います: ";
   note.appendChild(intro);
   POLICY_LINKS.forEach((item, index) => {
     if (index > 0) note.appendChild(document.createTextNode(" / "));

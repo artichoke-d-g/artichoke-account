@@ -16,6 +16,7 @@ class App {
     _gateMessage = ""
     _onDeveloper = false
     _autoOpenDeveloper = false
+    _series = ""
 
     // 初期状態は未ログインの入口。ログイン済みの場合はホストが applySession で切り替える。
     UI.hide("shell")
@@ -24,6 +25,8 @@ class App {
     UI.hide("viewPrivacy")
     UI.hide("passkeyList")
     UI.hide("usageProgress")
+    UI.hide("seriesBadge")
+    UI.set("seriesBadge", "")
     UI.set("gateStatus", "")
     UI.set("passkeyStatus", "")
     UI.set("securityStatus", "")
@@ -121,6 +124,27 @@ class App {
     return "処理を完了できませんでした。時間をおいてもう一度お試しください。"
   }
 
+  // 画面に出す呼び名。An API の series_id（sk / sentaro）を、利用者向けの名前にそろえる。
+  static seriesLabel(seriesId) {
+    if (seriesId == null) return ""
+    if (seriesId == "sk") return "SK Hub"
+    if (seriesId == "sentaro") return "Sentaro"
+    return seriesId
+  }
+
+  // どのサービスのアカウントで接続しているかを、ログイン後の画面にバッジで出す。
+  setSeriesBadge(seriesId) {
+    var label = App.seriesLabel(seriesId)
+    _series = label
+    if (label == "") {
+      UI.set("seriesBadge", "")
+      UI.hide("seriesBadge")
+      return
+    }
+    UI.set("seriesBadge", label + " で接続中")
+    UI.show("seriesBadge")
+  }
+
   // ホストが起動直後に呼ぶ（保存済みセッションの反映）
   applySession(body) {
     var lines = App.linesOf(body)
@@ -151,6 +175,7 @@ class App {
     UI.set("greeting", "こんにちは、" + m["id"] + " さん")
     UI.set("avatarInitial", m["initial"])
     UI.set("loginMethodLabel", "ログイン方法: " + App.modeLabel(m["loginMode"]))
+    setSeriesBadge(m["seriesId"])
     UI.set("gateStatus", "")
     UI.hide("gate")
     UI.show("shell")
@@ -396,6 +421,7 @@ class App {
     }
     var m = App.kvOf(lines)
     if (m["name"] != null) UI.set("profileName", m["name"])
+    if (m["series"] != null && m["series"] != "") setSeriesBadge(m["series"])
     if (m["usageLead"] != null) UI.set("usageCardText", m["usageLead"])
     if (m["usageSummary"] != null) UI.set("usageSummary", m["usageSummary"])
     if (m["usageDetail"] != null) UI.set("usageDetail", m["usageDetail"])
@@ -642,6 +668,7 @@ class App {
       UI.show("shell")
       UI.show("mobileNav")
       UI.hide("passkeyList")
+      setSeriesBadge(_series)
       resetSecurityConfirms()
       showView(_view)
     } else {

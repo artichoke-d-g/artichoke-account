@@ -182,7 +182,7 @@ before(async () => {
   if (okK.status !== 201) throw new Error(`registerSeries sk failed: ${okK.status} ${okK.text}`);
 
   w = {
-    artichokeDb, clock, realDateNow, env, sentaro, sk, call,
+    artichokeDb, clock, realDateNow, env, sentaro, sk, call, worker: artichokeWorker,
     async stop() { Date.now = realDateNow; globalThis.fetch = originalFetch; },
   };
 });
@@ -460,6 +460,132 @@ test("bootstrap: rejects disallowed or missing Origin and unknown series; OPTION
   assert.equal(res.status, 200, res.text);
   assert.equal(res.headers.get("Access-Control-Allow-Origin"), SK_ACCOUNT_ORIGIN);
   assert.equal(res.headers.get("Access-Control-Allow-Credentials"), "true");
+});
+
+// ---------------------------------------------------------------------------
+// 4b. POST /v1/sso/bootstrap-form — top-level form fallback (first-party cookie set, 302 back)
+// ---------------------------------------------------------------------------
+
+async function callBootstrapForm(fields, { origin = SK_ACCOUNT_ORIGIN, contentType = "application/x-www-form-urlencoded" } = {}) {
+  const headers = new Headers();
+  if (contentType) headers.set("Content-Type", contentType);
+  if (origin) headers.set("Origin", origin);
+  const req = new Request("https://artichoke.example/v1/sso/bootstrap-form", {
+    method: "POST", headers, body: new URLSearchParams(fields).toString(),
+  });
+  const waits = [];
+  const ctx = { waitUntil(p) { waits.push(p); }, passThroughOnException() {} };
+  const res = await w.worker.fetch(req, w.env, ctx);
+  const text = await res.text();
+  await Promise.allSettled(waits);
+  let parsed = null;
+  try { parsed = text ? JSON.parse(text) : null; } catch { /* not json */ }
+  return { status: res.status, headers: res.headers, text, json: parsed };
+}
+
+test("bootstrap-form: allowed-origin form POST sets the SSO cookie first-party and redirects to return_to; nonce is single-use", async () => {
+  const payload = makePayload({ id: "sk_form01" });
+  const grant = await signGrant(payload, SK_SECRET);
+  const returnTo = "https://artichoke-d-g.github.io/artichoke-account/";
+  const res = await callBootstrapForm({ series_id: "sk", id: payload.id, grant, return_to: returnTo });
+  assert.equal(res.status, 302, res.text);
+  assert.equal(res.headers.get("Location"), returnTo);
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
+  const cookie = cookieFrom(res);
+  assert.match(cookie, /^artichoke_sso=sso1\.[A-Za-z0-9_-]{43};/);
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /Secure/);
+  assert.match(cookie, /SameSite=None/);
+  // No token_id / decrypt_key anywhere in the response or redirect URL.
+  assert.ok(!res.text.includes("decrypt_key"));
+  assert.ok(!res.headers.get("Location").includes("grant"));
+
+  // The cookie is a valid central SSO session and the account screen can issue a token with it.
+  const session = await w.call({ method: "GET", path: "/v1/sso/session", origin: "https://artichoke-d-g.github.io", headers: { Cookie: cookie.split(";")[0] } });
+  assert.equal(session.status, 200);
+  assert.equal(session.json.authenticated, true);
+  assert.equal(session.json.id, payload.id);
+  assert.equal(session.json.series_id, "sk");
+  assert.equal(session.json.form_bootstrap, true);
+
+  // Token row from the form bootstrap + both series received the token hash.
+  const rows = await tokenRows();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].created_by, "series-sso");
+  for (const series of [w.sentaro, w.sk]) {
+    const stored = series.calls.filter((c) => c.path === "/v1/artichoke/store-token-hash");
+    assert.equal(stored.length, 1, `${series.seriesId} store-token-hash calls`);
+    assert.equal(stored[0].sigValid, true);
+    assert.equal(stored[0].body.id, payload.id);
+  }
+  const issued = await w.call({ path: "/v1/sso/issue", body: {}, origin: "https://artichoke-d-g.github.io", headers: { Cookie: cookie.split(";")[0] } });
+  assert.equal(issued.status, 200, issued.text);
+  assert.equal(issued.json.id, payload.id);
+  assert.equal(issued.json.series_id, "sk");
+  assert.ok(!JSON.stringify(w.artichokeDb.dumpAll()).includes(issued.json.decrypt_key), "decrypt_key is never stored");
+
+  // Unauthenticated /v1/sso/session (no cookie) advertises the capability as well.
+  const anon = await w.call({ method: "GET", path: "/v1/sso/session", origin: SK_ACCOUNT_ORIGIN });
+  assert.equal(anon.status, 200);
+  assert.equal(anon.json.authenticated, false);
+  assert.equal(anon.json.form_bootstrap, true);
+
+  // Replaying the same grant through the form -> 401 grant_reused.
+  const replay = await callBootstrapForm({ series_id: "sk", id: payload.id, grant, return_to: returnTo });
+  assert.equal(replay.status, 401);
+  assert.equal(replay.json.error.code, "grant_reused");
+  assert.equal(cookieFrom(replay), "");
+});
+
+test("bootstrap-form: rejects disallowed Origin, invalid return_to, wrong content type and bad grants without consuming the nonce", async () => {
+  const payload = makePayload({ id: "sk_form02" });
+  const grant = await signGrant(payload, SK_SECRET);
+  const returnTo = "https://artichoke-d-g.github.io/artichoke-account/";
+
+  // Unlisted / missing Origin -> 403 (same Origin gate as the fetch bootstrap).
+  let res = await callBootstrapForm({ series_id: "sk", id: payload.id, grant, return_to: returnTo }, { origin: "https://evil.example" });
+  assert.equal(res.status, 403);
+  assert.equal(res.json.error.code, "origin_not_allowed");
+  assert.equal(res.headers.get("Access-Control-Allow-Origin"), null);
+  res = await callBootstrapForm({ series_id: "sk", id: payload.id, grant, return_to: returnTo }, { origin: null });
+  assert.equal(res.status, 403);
+  assert.equal(res.json.error.code, "origin_not_allowed");
+
+  // return_to must be HTTPS on an allowed origin (no open redirect, no credentials, fragment dropped).
+  for (const bad of ["https://evil.example/steal", "http://artichoke-d-g.github.io/artichoke-account/", "javascript:alert(1)", ""]) {
+    res = await callBootstrapForm({ series_id: "sk", id: payload.id, grant, return_to: bad });
+    assert.ok(res.status === 400 || res.status === 403, `return_to=${bad} -> ${res.status}`);
+    assert.equal(cookieFrom(res), "");
+  }
+  res = await callBootstrapForm({ series_id: "sk", id: payload.id, grant, return_to: returnTo + "#frag" });
+  assert.equal(res.status, 302, res.text);
+  assert.equal(res.headers.get("Location"), returnTo);
+  // That success consumed the nonce; use a fresh grant for the remaining negative checks.
+  const payload2 = makePayload({ id: "sk_form03" });
+  const grant2 = await signGrant(payload2, SK_SECRET);
+
+  // Non-form content type -> 415.
+  res = await callBootstrapForm({ series_id: "sk", id: payload2.id, grant: grant2, return_to: returnTo }, { contentType: "application/json" });
+  assert.equal(res.status, 415);
+  assert.equal(res.json.error.code, "form_required");
+
+  // Invalid signature -> 401, nonce untouched, no cookie.
+  const tampered = grant2.slice(0, -1) + (grant2.endsWith("A") ? "B" : "A");
+  res = await callBootstrapForm({ series_id: "sk", id: payload2.id, grant: tampered, return_to: returnTo });
+  assert.equal(res.status, 401);
+  assert.equal(res.json.error.code, "invalid_grant");
+  assert.equal(cookieFrom(res), "");
+  assert.equal((await nonceRows()).length, 1);
+
+  // Unknown series -> 400.
+  res = await callBootstrapForm({ series_id: "nope", id: payload2.id, grant: grant2, return_to: returnTo });
+  assert.equal(res.status, 400);
+  assert.equal(res.json.error.code, "unknown_series");
+
+  // The untouched grant still works once.
+  res = await callBootstrapForm({ series_id: "sk", id: payload2.id, grant: grant2, return_to: returnTo });
+  assert.equal(res.status, 302, res.text);
 });
 
 // ---------------------------------------------------------------------------

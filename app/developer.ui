@@ -17,7 +17,7 @@
       <grid id="devMetaGrid" columns="2" spacing="8">
         <text id="devLbAccount" size="13">アカウント ID</text>
         <text id="devAccount" bind="devAccount" size="13">—</text>
-        <text id="devLbSeries" size="13">系列</text>
+        <text id="devLbSeries" size="13">サービス</text>
         <text id="devSeries" bind="devSeries" size="13">—</text>
         <text id="devLbToken" size="13">token_id</text>
         <text id="devToken" bind="devToken" size="13">—</text>

@@ -8,6 +8,7 @@
       <image id="gateLogo" src="../logo.svg" width="64" height="64"/>
       <text id="gateTitle" size="32">Artichoke Account</text>
       <text id="gateLead" size="15">Artichoke のすべてのサービスで使える、あなたのアカウントです。ログインするか、新しいアカウントを作成してください。</text>
+      <text id="gateSkHint" size="12">SK Hub から来た場合は、SK Hub のアカウント画面で Artichoke Account の「接続する」を押し、「許可する」を選ぶと、この画面にそのまま入れます。</text>
       <row id="gateActions" spacing="10">
         <button id="gateLogin" variant="filled" size="m" on-click="login">ログイン</button>
         <button id="gateRegister" variant="outlined" size="m" on-click="register">新規作成</button>
@@ -21,7 +22,7 @@
         <button id="gatePolicySentaro" variant="text" size="s" on-click="openPolicies">Sentaro の規約</button>
         <button id="gatePolicySk" variant="text" size="s" on-click="openPoliciesSk">SK の規約</button>
       </row>
-      <text id="gatePolicyNote" size="11">Artichoke Account は、利用する系列の利用規約とプライバシーポリシーに従って提供されます。</text>
+      <text id="gatePolicyNote" size="11">Artichoke Account は、利用するサービスの利用規約とプライバシーポリシーに従って提供されます。</text>
     </column>
 
     <!-- ============================================================
@@ -46,6 +47,7 @@
             <column id="helloText" spacing="0">
               <text id="greeting" bind="greeting" size="26">こんにちは</text>
               <text id="helloSub" size="13">Artichoke Account</text>
+              <text id="seriesBadge" bind="seriesBadge" size="11"></text>
             </column>
           </row>
 
@@ -197,7 +199,7 @@
             <progress id="usageProgress" variant="linear" max="1" value="0" bind="usageValue"/>
             <text id="usageSummary" bind="usageSummary" size="14">使用量を読み込んでいます…</text>
             <text id="usageDetail" bind="usageDetail" size="13"></text>
-            <text id="usageLimitsNote" size="12">保存の上限は系列ごとに異なります。Sentaro: 200,000 文字 / SK: 合計上限なし（1項目 100,000 文字まで）。上限は変更されることがあります。</text>
+            <text id="usageLimitsNote" size="12">保存の上限はサービスごとに異なります。Sentaro: 200,000 文字 / SK Hub: 合計上限なし（1項目 100,000 文字まで）。上限は変更されることがあります。</text>
             <text id="usageStatus" bind="usageStatus" size="13"></text>
           </card>
 
@@ -216,7 +218,7 @@
               <icon name="file" size="24"/>
               <text id="policyCardTitle" size="18">プライバシーと利用規約</text>
             </row>
-            <text id="policyCardText" size="13">Artichoke Account は、利用する系列の利用規約およびプライバシーポリシーに従って提供されます。Artichoke 名義の規約ページは準備中です。</text>
+            <text id="policyCardText" size="13">Artichoke Account は、利用するサービスの利用規約およびプライバシーポリシーに従って提供されます。Artichoke 名義の規約ページは準備中です。</text>
             <button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">Sentaro の利用規約・個人情報処理政策を見る</button>
             <button id="policySkBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPoliciesSk">SK の利用規約・プライバシーポリシーを見る</button>
           </card>

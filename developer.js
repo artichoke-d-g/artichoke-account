@@ -146,8 +146,8 @@ function renderSession(creds) {
   el.metaSeries.textContent = creds.series_id || "—";
   el.metaToken.textContent = creds.token_id || "—";
   el.metaSync.textContent = creds.degraded
-    ? `一部の系列と未同期（${(creds.failed_series || []).join(", ") || "不明"}）`
-    : "同期済み（全系列）";
+    ? `一部のサービスと未同期（${(creds.failed_series || []).join(", ") || "不明"}）`
+    : "同期済み（すべて）";
   el.metaExpires.textContent = `${formatDate(creds.expires_at)}（残り ${formatRemaining(creds.expires_at)}）`;
   el.metaRenew.textContent = `${formatDate(creds.renew_after)}（次のデータ要求時に自動更新）`;
   el.metaMode.textContent = loginModeLabel(creds.login_mode);
