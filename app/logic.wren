@@ -12,7 +12,6 @@ class App {
   construct new() {
     _busy = false
     _logged = false
-    _waiting = ""
 
     // 初期状態は未ログインの入口。ログイン済みの場合はホストが applySession で切り替える。
     UI.hide("shell")
@@ -26,16 +25,20 @@ class App {
     UI.set("securityStatus", "")
   }
 
+  static networkText() {
+    return "通信に失敗しました。時間をおいてもう一度お試しください。"
+  }
+
   // ------------------------------------------------------------------
   // ホストとのやりとり
   // ------------------------------------------------------------------
 
-  bridgeCall(op, query) {
+  bridgeCall(op, query, handler, errorHandler) {
     var url = "__bridge__/" + op
     if (query != "") {
       url = url + "?" + query
     }
-    HTTP.get(url, "onBridge", "onBridgeError")
+    HTTP.get(url, handler, errorHandler)
   }
 
   static linesOf(body) {
@@ -70,7 +73,7 @@ class App {
     return "—"
   }
 
-  failMessage(lines) {
+  static failMessage(lines) {
     if (lines.count >= 2 && lines[1].count > 0) return lines[1]
     return "処理を完了できませんでした。時間をおいてもう一度お試しください。"
   }
@@ -83,38 +86,6 @@ class App {
     if (m["logged"] == "1") {
       enterSession(m)
     }
-  }
-
-  onBridge(body) {
-    var op = _waiting
-    _waiting = ""
-    _busy = false
-    if (op == "login") {
-      onLogin(body)
-    } else if (op == "passkeys") {
-      onPasskeys(body)
-    } else if (op == "addPasskey") {
-      onAddPasskey(body)
-    } else if (op == "migrate") {
-      onMigrate(body)
-    } else if (op == "logout") {
-      onLogout(body)
-    }
-  }
-
-  onBridgeError(message) {
-    _busy = false
-    var text = "通信に失敗しました。時間をおいてもう一度お試しください。"
-    if (_waiting == "login") {
-      UI.set("gateStatus", text)
-    } else if (_waiting == "passkeys" || _waiting == "addPasskey") {
-      UI.set("passkeyStatus", text)
-    } else if (_waiting == "migrate") {
-      UI.set("migrateStatus", text)
-    } else if (_waiting == "logout") {
-      UI.set("securityStatus", text)
-    }
-    _waiting = ""
   }
 
   // ------------------------------------------------------------------
@@ -189,23 +160,27 @@ class App {
   login() {
     if (_busy || _logged) return
     _busy = true
-    _waiting = "login"
     UI.set("gateStatus", "")
-    bridgeCall("login", "tab=login")
+    bridgeCall("login", "tab=login", "onLoginResult", "onLoginError")
   }
 
   register() {
     if (_busy || _logged) return
     _busy = true
-    _waiting = "login"
     UI.set("gateStatus", "")
-    bridgeCall("login", "tab=register")
+    bridgeCall("login", "tab=register", "onLoginResult", "onLoginError")
   }
 
-  onLogin(body) {
+  onLoginError(message) {
+    _busy = false
+    UI.set("gateStatus", App.networkText())
+  }
+
+  onLoginResult(body) {
+    _busy = false
     var lines = App.linesOf(body)
     if (lines[0] != "ok") {
-      UI.set("gateStatus", failMessage(lines))
+      UI.set("gateStatus", App.failMessage(lines))
       return
     }
     var m = App.kvOf(lines)
@@ -223,21 +198,23 @@ class App {
   // パスキー（一覧・登録）
   // ------------------------------------------------------------------
 
+  // 一覧の読み込みは他の操作を待たせない（応答が届いたらそのまま一覧を描き直す）。
   loadPasskeys() {
-    if (_busy) return
-    _busy = true
-    _waiting = "passkeys"
-    bridgeCall("passkeys", "")
+    bridgeCall("passkeys", "", "onPasskeysResult", "onPasskeysError")
   }
 
-  onPasskeys(body) {
+  onPasskeysError(message) {
+    if (_logged) UI.set("passkeyStatus", App.networkText())
+  }
+
+  onPasskeysResult(body) {
     var lines = App.linesOf(body)
     if (lines[0] != "ok") {
       var m = App.kvOf(lines)
       if (m["auth"] == "1") {
-        sessionExpired(failMessage(lines))
+        sessionExpired(App.failMessage(lines))
       } else {
-        UI.set("passkeyStatus", failMessage(lines))
+        UI.set("passkeyStatus", App.failMessage(lines))
       }
       return
     }
@@ -265,19 +242,24 @@ class App {
   addPasskey() {
     if (_busy || !_logged) return
     _busy = true
-    _waiting = "addPasskey"
     UI.set("passkeyStatus", "パスキーを作成しています…")
-    bridgeCall("addPasskey", "")
+    bridgeCall("addPasskey", "", "onAddPasskeyResult", "onAddPasskeyError")
   }
 
-  onAddPasskey(body) {
+  onAddPasskeyError(message) {
+    _busy = false
+    if (_logged) UI.set("passkeyStatus", App.networkText())
+  }
+
+  onAddPasskeyResult(body) {
+    _busy = false
     var lines = App.linesOf(body)
     if (lines[0] != "ok") {
       var m = App.kvOf(lines)
       if (m["auth"] == "1") {
-        sessionExpired(failMessage(lines))
+        sessionExpired(App.failMessage(lines))
       } else {
-        UI.set("passkeyStatus", failMessage(lines))
+        UI.set("passkeyStatus", App.failMessage(lines))
       }
       return
     }
@@ -298,19 +280,24 @@ class App {
       return
     }
     _busy = true
-    _waiting = "migrate"
     UI.set("migrateStatus", "引き継いでいます…")
-    bridgeCall("migrate", "")
+    bridgeCall("migrate", "", "onMigrateResult", "onMigrateError")
   }
 
-  onMigrate(body) {
+  onMigrateError(message) {
+    _busy = false
+    if (_logged) UI.set("migrateStatus", App.networkText())
+  }
+
+  onMigrateResult(body) {
+    _busy = false
     var lines = App.linesOf(body)
     if (lines[0] != "ok") {
       var m0 = App.kvOf(lines)
       if (m0["auth"] == "1") {
-        sessionExpired(failMessage(lines))
+        sessionExpired(App.failMessage(lines))
       } else {
-        UI.set("migrateStatus", failMessage(lines))
+        UI.set("migrateStatus", App.failMessage(lines))
       }
       return
     }
@@ -339,19 +326,24 @@ class App {
   logout() {
     if (_busy || !_logged) return
     _busy = true
-    _waiting = "logout"
     UI.set("securityStatus", "")
-    bridgeCall("logout", "")
+    bridgeCall("logout", "", "onLogoutResult", "onLogoutError")
   }
 
-  onLogout(body) {
+  onLogoutError(message) {
+    _busy = false
+    if (_logged) UI.set("securityStatus", App.networkText())
+  }
+
+  onLogoutResult(body) {
+    _busy = false
     var lines = App.linesOf(body)
     if (lines[0] != "ok") {
       var m0 = App.kvOf(lines)
       if (m0["auth"] == "1") {
-        sessionExpired(failMessage(lines))
+        sessionExpired(App.failMessage(lines))
       } else {
-        UI.set("securityStatus", failMessage(lines))
+        UI.set("securityStatus", App.failMessage(lines))
       }
       return
     }
