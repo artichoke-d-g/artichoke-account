@@ -1,13 +1,28 @@
-// Artichoke Account — account management dashboard (https://artichoke-d-g.github.io/artichoke-account/)
-// Uses the published SDK (./artichoke-sdk/artichoke-client.js) against the Artichoke central Worker.
+// Artichoke Account — 詳細・開発者向けコンソール (https://artichoke-d-g.github.io/artichoke-account/developer.html)
+// 一般向けのアカウント管理画面から分離した、詳しい情報（token_id・同期状態・有効期限・復号キー・
+// 新ストレージ・移行結果）を扱うページ。SDK (./artichoke-sdk/artichoke-client.js) を直接使う。
 // DOM is updated with textContent / createElement only (no innerHTML).
 
 import { ArtichokeClient, ArtichokeError } from "./artichoke-sdk/artichoke-client.js";
 
 const WORKER_BASE_URL = "https://artichoke-account.artichoke-dg.workers.dev";
-const SERIES_ID = "sentaro";
+const LEGACY_STORAGE_KEY = "artichoke.v1.sentaro.credentials";
 
-const client = new ArtichokeClient({ baseUrl: WORKER_BASE_URL, seriesId: SERIES_ID });
+// 共通クライアント（系列を指定しない）。ログイン画面にも系列は表示されず、Worker が自動で判定する。
+const client = new ArtichokeClient({ baseUrl: WORKER_BASE_URL, seriesId: null });
+
+// 以前の管理画面（series 固定）のログイン状態を引き継ぐ。
+try {
+  if (!client.loadCredentials()) {
+    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (raw) {
+      const creds = JSON.parse(raw);
+      if (creds && typeof creds.id === "string" && typeof creds.token_id === "string" && typeof creds.decrypt_key === "string") {
+        client.saveCredentials(creds);
+      }
+    }
+  }
+} catch { /* ignore */ }
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -119,7 +134,7 @@ function showLoginView() {
   el.loginCard.classList.remove("account-hidden");
   el.dashboard.classList.add("account-hidden");
   el.refreshBtn.hidden = true;
-  document.title = "Artichoke Account";
+  document.title = "詳細・開発者向け — Artichoke Account";
 }
 
 function renderSession(creds) {
@@ -128,7 +143,7 @@ function renderSession(creds) {
   el.title.textContent = creds.id ? `こんにちは、${creds.id} さん` : "こんにちは";
   el.accountId.textContent = id;
   el.metaId.textContent = id;
-  el.metaSeries.textContent = creds.series_id || SERIES_ID;
+  el.metaSeries.textContent = creds.series_id || "—";
   el.metaToken.textContent = creds.token_id || "—";
   el.metaSync.textContent = creds.degraded
     ? `一部の系列と未同期（${(creds.failed_series || []).join(", ") || "不明"}）`
@@ -145,7 +160,7 @@ async function showDashboardView() {
   el.loginCard.classList.add("account-hidden");
   el.dashboard.classList.remove("account-hidden");
   el.refreshBtn.hidden = false;
-  document.title = `${creds.id} — Artichoke Account`;
+  document.title = `${creds.id} — 詳細・開発者向け — Artichoke Account`;
   renderSession(creds);
   await loadPasskeys();
 }
@@ -157,7 +172,7 @@ async function openLoginUI(tab) {
   el.loginBtn.disabled = true;
   el.registerBtn.disabled = true;
   try {
-    const res = await client.loginWithUI({ mode: "popup", loginMode: "password", seriesId: SERIES_ID, tab });
+    const res = await client.loginWithUI({ mode: "popup", loginMode: "password", tab });
     if (res && res.cancelled) {
       setStatus(el.loginStatus, "ログインをキャンセルしました。");
       return;

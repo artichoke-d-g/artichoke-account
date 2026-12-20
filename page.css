@@ -1,0 +1,343 @@
+/* Artichoke Account — アカウント管理画面（一般向け）のページ側スタイル。
+ *
+ * 画面の部品は mosaicboard v5 が描く（.mb-*）。ここでは次だけを担う:
+ *   - サイトのヘッダーとフッター（Artichoke ロゴ / 説明 / 開発者向けリンク）
+ *   - Artichoke のブランド色 #00BBBB・#141C24 と Google アカウント風の明るい背景 (#f8f9fa / #fff)
+ *   - 左サイドバー＋右コンテンツの2カラム、スマートフォンでの下部ナビ切り替え
+ */
+
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("https://artichoke-d-g.github.io/frameworks/fonts/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --ah-brand: #00BBBB;
+  --ah-brand-deep: #007575;
+  --ah-brand-ink: #04262A;
+  --ah-ink: #141C24;
+  --ah-muted: #5F6368;
+  --ah-line: rgba(20, 28, 36, .08);
+  --ah-page: #f8f9fa;
+  --ah-surface: #ffffff;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--ah-page);
+  color: var(--ah-ink);
+  font-family: "Google Sans Flex", "Google Sans", Roboto, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* mosaicboard が最初の画面を描き終えるまでは隠しておく（ログイン済みの人に入口が一瞬見えないように）。 */
+html:not([data-mb-ready]) #app-root { visibility: hidden; }
+
+/* ---------- 上部ヘッダー（Artichoke ロゴ + Artichoke Account） ---------- */
+
+.site-header {
+  flex: 0 0 auto;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  background: var(--ah-surface);
+  border-bottom: 1px solid var(--ah-line);
+  position: relative;
+  z-index: 10;
+}
+.site-header .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 56px;
+  padding: 0 20px;
+  color: var(--ah-ink);
+  text-decoration: none;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.site-header .brand img { width: 24px; height: 24px; flex: 0 0 auto; }
+.site-header .brand:focus-visible { outline: 2px solid var(--ah-brand); outline-offset: -4px; border-radius: 8px; }
+
+/* ---------- mosaicboard の領域 ---------- */
+
+#app-root {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  background: var(--ah-page);
+}
+/* mosaicboard のウィンドウを #app-root いっぱいに広げる（描画はウインドウ内でスクロール）。 */
+#app-root > .mb-window { width: 100%; height: 100%; }
+
+/* ---------- 下部フッター（控えめに。詳細・開発者向けリンクは 1 つだけ） ---------- */
+
+.site-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--ah-page);
+  border-top: 1px solid var(--ah-line);
+  color: var(--ah-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.site-footer .footer-signature { font-weight: 600; color: #3c4043; }
+.site-footer .footer-dev {
+  color: var(--ah-muted);
+  text-decoration: none;
+  padding: 2px 2px;
+  border-radius: 4px;
+}
+.site-footer .footer-dev:hover { color: var(--ah-ink); text-decoration: underline; }
+.site-footer .footer-dev:focus-visible { outline: 2px solid var(--ah-brand); outline-offset: 1px; }
+
+/* ==========================================================================
+   mosaicboard のトーン（Artichoke #00BBBB / #141C24・明るい背景）
+   ========================================================================== */
+
+#app-root .mb-window {
+  --mb-primary: #00BBBB;
+  --mb-on-primary: #04262A;
+  --mb-primary-hover: #00ACAC;
+  --mb-primary-active: #009C9C;
+  --mb-primary-container: #D6F6F6;
+  --mb-on-primary-container: #04595A;
+  --mb-secondary-container: #E6F8F8;
+  --mb-on-secondary-container: #0B4F52;
+  --mb-surface: #ffffff;
+  --mb-surface-dim: #F7F9FA;
+  --mb-surface-container-low: #FAFBFB;
+  --mb-surface-container: #F1F4F5;
+  --mb-surface-container-high: #E9EEF0;
+  --mb-background: #f8f9fa;
+  --mb-on-surface: #202124;
+  --mb-on-surface-variant: #5F6368;
+  --mb-outline: #80868B;
+  --mb-outline-variant: #E2E7EA;
+  background: var(--mb-background);
+}
+
+#app-root .mb-window-content { padding: 0; display: flex; flex-direction: column; }
+#app-root .mb-text { word-break: auto-phrase; text-wrap: pretty; }
+#app-root .mb-window-content > .mb-column {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 28px 24px 44px;
+  flex: 1 1 auto;
+}
+
+/* 補助ボタンの文字は背景に対して読める濃いめのブランド色にする */
+#app-root .mb-button-text,
+#app-root .mb-button-outlined { color: #006E70; }
+#app-root .mb-button-outlined { box-shadow: inset 0 0 0 1px #B9C2C6; }
+#app-root .mb-button-outlined:hover { background: #F1F4F5; box-shadow: inset 0 0 0 1px #9AA4A9; }
+#app-root .mb-button-text:hover { background: #EDF3F4; }
+
+/* ---------- 未ログイン：入口 ---------- */
+
+#app-root [data-mb-id="gate"] { flex: 1 1 auto; justify-content: center; align-items: center; text-align: center; padding: 40px 0 56px; gap: 0; }
+#app-root [data-mb-id="gateLogo"] { width: 64px; height: 64px; border-radius: 18px; margin-bottom: 22px; }
+#app-root [data-mb-id="gateTitle"] { font-weight: 500; letter-spacing: -0.02em; line-height: 1.2; margin: 0; }
+#app-root [data-mb-id="gateLead"] { max-width: 32em; margin-top: 14px; color: var(--mb-on-surface-variant); line-height: 1.75; text-wrap: balance; }
+#app-root [data-mb-id="gateTrust"] { justify-content: center; flex-wrap: nowrap; gap: 6px; margin-top: 18px; color: var(--mb-on-surface-variant); }
+#app-root [data-mb-id="gateTrust"] .mb-symbol-standalone { font-size: 16px; color: #5F6368; }
+#app-root [data-mb-id="gateTrustText"] { color: var(--mb-on-surface-variant); font-size: 12px; line-height: 1.5; }
+#app-root [data-mb-id="gateActions"] { justify-content: center; flex-wrap: nowrap; gap: 12px; margin-top: 26px; }
+#app-root [data-mb-id="gateStatus"] { margin-top: 18px; min-height: 1.5em; color: #0B5D60; }
+
+/* ---------- ログイン後：左サイドバー＋右コンテンツ ---------- */
+
+#app-root [data-mb-id="shell"] {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  column-gap: 48px;
+  align-items: start;
+  flex-wrap: nowrap;
+}
+
+#app-root [data-mb-id="sideNav"] {
+  position: sticky;
+  top: 8px;
+  gap: 2px;
+  padding: 4px 0 0;
+  min-width: 0;
+}
+#app-root [data-mb-id="sideTitle"] {
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  margin: 0 0 16px 14px;
+}
+#app-root [data-mb-id="sideNav"] .mb-button {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #3c4043;
+}
+#app-root [data-mb-id="sideNav"] .mb-button .mb-symbol { font-size: 20px; color: #5f6368; }
+#app-root [data-mb-id="sideNav"] .mb-button:hover { background: #EEF1F3; }
+#app-root [data-mb-id="sideNav"] .mb-button:active { background: #E6EAEC; }
+
+/* いま開いているページの項目（表示中のビューで判定） */
+#app-root [data-mb-id="shell"]:has([data-mb-id="viewHome"]:not([hidden])) [data-mb-id="navHome"],
+#app-root [data-mb-id="shell"]:has([data-mb-id="viewSecurity"]:not([hidden])) [data-mb-id="navSecurity"],
+#app-root [data-mb-id="shell"]:has([data-mb-id="viewPrivacy"]:not([hidden])) [data-mb-id="navPrivacy"] {
+  background: #D6F6F6;
+  color: #04595A;
+  font-weight: 700;
+}
+#app-root [data-mb-id="shell"]:has([data-mb-id="viewHome"]:not([hidden])) [data-mb-id="navHome"] .mb-symbol,
+#app-root [data-mb-id="shell"]:has([data-mb-id="viewSecurity"]:not([hidden])) [data-mb-id="navSecurity"] .mb-symbol,
+#app-root [data-mb-id="shell"]:has([data-mb-id="viewPrivacy"]:not([hidden])) [data-mb-id="navPrivacy"] .mb-symbol {
+  color: #04595A;
+}
+
+#app-root [data-mb-id="mainCol"] { min-width: 0; gap: 0; }
+#app-root [data-mb-id="viewHome"],
+#app-root [data-mb-id="viewSecurity"],
+#app-root [data-mb-id="viewPrivacy"] { gap: 24px; min-width: 0; padding-top: 4px; }
+
+/* ---------- ホーム ---------- */
+
+#app-root [data-mb-id="helloRow"] { flex-wrap: nowrap; align-items: center; gap: 16px; }
+#app-root [data-mb-id="avatar"] {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--ah-brand);
+  color: var(--ah-brand-ink);
+}
+#app-root [data-mb-id="avatar"] .mb-text { font-weight: 700; line-height: 1; }
+#app-root [data-mb-id="helloText"] { gap: 2px; min-width: 0; }
+#app-root [data-mb-id="greeting"] { font-weight: 500; letter-spacing: -0.015em; line-height: 1.3; overflow-wrap: anywhere; }
+#app-root [data-mb-id="helloSub"] { color: var(--mb-on-surface-variant); }
+#app-root [data-mb-id="homeLead"] { color: var(--mb-on-surface-variant); line-height: 1.75; max-width: 42em; }
+
+#app-root [data-mb-id="homeCards"] { gap: 16px; }
+#app-root [data-mb-id="homeCards"] .mb-card { gap: 8px; padding: 22px 22px 14px; }
+#app-root [data-mb-id="cardSecurityIcon"],
+#app-root [data-mb-id="cardPrivacyIcon"] { margin-bottom: 6px; }
+#app-root [data-mb-id="cardSecurityIcon"] .mb-symbol-standalone,
+#app-root [data-mb-id="cardPrivacyIcon"] .mb-symbol-standalone { color: var(--ah-brand-deep); }
+#app-root [data-mb-id="cardSecurityTitle"],
+#app-root [data-mb-id="cardPrivacyTitle"] { font-weight: 500; letter-spacing: -0.01em; margin-top: 2px; }
+#app-root [data-mb-id="cardSecurityText"],
+#app-root [data-mb-id="cardPrivacyText"] { color: var(--mb-on-surface-variant); line-height: 1.65; }
+#app-root [data-mb-id="homeCards"] .mb-button { align-self: flex-start; margin-left: -16px; }
+
+/* ---------- セキュリティ / データとプライバシー ---------- */
+
+#app-root [data-mb-id="securityHead"],
+#app-root [data-mb-id="privacyHead"] { gap: 6px; padding-left: 2px; }
+#app-root [data-mb-id="secTitle"],
+#app-root [data-mb-id="privacyTitle"] { font-weight: 500; letter-spacing: -0.02em; line-height: 1.25; }
+#app-root [data-mb-id="secLead"],
+#app-root [data-mb-id="privacyLead"] { color: var(--mb-on-surface-variant); }
+
+#app-root [data-mb-id="viewSecurity"] .mb-card,
+#app-root [data-mb-id="viewPrivacy"] .mb-card { gap: 8px; padding: 22px; }
+
+#app-root [data-mb-id$="CardHead"] { gap: 10px; flex-wrap: nowrap; }
+#app-root [data-mb-id$="CardHead"] .mb-symbol-standalone { color: var(--ah-brand-deep); }
+#app-root [data-mb-id$="CardTitle"] { font-weight: 500; letter-spacing: -0.005em; }
+#app-root [data-mb-id$="CardText"],
+#app-root [data-mb-id$="CardNote"] { color: var(--mb-on-surface-variant); line-height: 1.7; }
+
+#app-root [data-mb-id="loginMethodLabel"] { font-weight: 500; color: #202124; padding: 6px 0 2px; }
+
+/* パスキー一覧 */
+#app-root [data-mb-id="passkeyEmpty"] { color: var(--mb-on-surface-variant); padding: 4px 0; }
+#app-root [data-mb-id="passkeyList"] {
+  background: #F7F9FA;
+  box-shadow: none;
+  filter: none;
+  border-radius: 14px;
+}
+#app-root [data-mb-id="passkeyList"] .mb-list-item { background: transparent; min-height: 52px; padding: 10px 16px; }
+#app-root [data-mb-id="passkeyList"] .mb-list-item + .mb-list-item { border-top-color: #E2E7EA; }
+#app-root [data-mb-id="passkeyList"] .mb-list-item-icon { color: var(--ah-brand-deep); }
+#app-root [data-mb-id="passkeyList"] .mb-list-item-label { font-size: 14px; font-weight: 500; }
+#app-root [data-mb-id="passkeyList"] .mb-list-item-trailing { font-size: 12px; color: var(--mb-on-surface-variant); }
+
+#app-root [data-mb-id="passkeyLabelTitle"],
+#app-root [data-mb-id="migratePasswordTitle"] { color: #3c4043; font-weight: 500; margin-top: 8px; }
+#app-root [data-mb-id="passkeyCard"] .mb-input,
+#app-root [data-mb-id="migrateCard"] .mb-input { background: #F1F4F5; }
+#app-root [data-mb-id="passkeyCard"] .mb-input:focus,
+#app-root [data-mb-id="migrateCard"] .mb-input:focus { background: #ECF1F2; }
+
+#app-root [data-mb-id="viewSecurity"] .mb-button,
+#app-root [data-mb-id="viewPrivacy"] .mb-button { align-self: flex-start; }
+#app-root [data-mb-id="viewPrivacy"] .mb-button-text { margin-left: -16px; }
+#app-root [data-mb-id="migrateHint"] { color: #6b7075; line-height: 1.6; }
+
+#app-root [data-mb-id="passkeyStatus"],
+#app-root [data-mb-id="migrateStatus"],
+#app-root [data-mb-id="securityStatus"] { color: #0B5D60; line-height: 1.6; min-height: 1.4em; }
+
+/* ---------- 下部ナビ（デスクトップでは出さない） ---------- */
+
+#app-root .mb-window-nav { display: none; }
+
+/* ---------- 画面幅に合わせた調整 ---------- */
+
+@media (max-width: 980px) {
+  #app-root [data-mb-id="shell"] { grid-template-columns: 200px minmax(0, 1fr); column-gap: 28px; }
+}
+
+@media (max-width: 760px) {
+  #app-root .mb-window-content > .mb-column { padding: 20px 16px 32px; }
+  #app-root [data-mb-id="gate"] { padding: 40px 0 32px; }
+  #app-root [data-mb-id="shell"] { display: block; }
+  #app-root [data-mb-id="sideNav"] { display: none; }
+  #app-root [data-mb-id="homeCards"] { grid-template-columns: minmax(0, 1fr) !important; }
+  #app-root [data-mb-id="viewSecurity"] .mb-card,
+  #app-root [data-mb-id="viewPrivacy"] .mb-card { padding: 18px; }
+
+  #app-root .mb-window-nav {
+    display: block;
+    background: #ffffff;
+    box-shadow: 0 -1px 0 rgba(20, 28, 36, .08);
+    padding: 6px 10px max(6px, env(safe-area-inset-bottom));
+  }
+  #app-root .mb-window-nav:has(> .mb-bottom-nav[hidden]) { display: none; }
+}
+
+@media (max-width: 400px) {
+  #app-root [data-mb-id="gateTitle"] { font-size: 28px !important; }
+  #app-root [data-mb-id="greeting"] { font-size: 23px !important; }
+  #app-root [data-mb-id="secTitle"],
+  #app-root [data-mb-id="privacyTitle"] { font-size: 25px !important; }
+  .site-header .brand { padding: 0 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #app-root .mb-button { transition: none; }
+}

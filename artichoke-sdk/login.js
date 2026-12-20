@@ -17,8 +17,6 @@
   var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".account-tab"));
   var loginForm = document.getElementById("login-form");
   var registerForm = document.getElementById("register-form");
-  var seriesSelect = document.getElementById("series");
-  var registerSeriesSelect = document.getElementById("register-series");
   var idInput = document.getElementById("id");
   var passwordInput = document.getElementById("password");
   var passwordField = document.getElementById("password-field");
@@ -36,23 +34,15 @@
   var mode = "password";
   var busy = false;
 
+  // The series is never chosen on this screen. An app opened with ?series=... (a series app
+  // such as Sentaro) keeps using that series silently; without it (Artichoke itself) no series
+  // is sent and the central Worker finds the account in every enabled series automatically.
   var requestedSeries = params.get("series") || "";
-  function applyRequestedSeries(select) {
-    if (!select || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries)) return;
-    var hasOption = false;
-    for (var i = 0; i < select.options.length; i++) {
-      if (select.options[i].value === requestedSeries) { hasOption = true; break; }
-    }
-    if (!hasOption) {
-      var opt = document.createElement("option");
-      opt.value = requestedSeries;
-      opt.textContent = requestedSeries;
-      select.appendChild(opt);
-    }
-    select.value = requestedSeries;
+  var fixedSeries = /^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries) ? requestedSeries : "";
+  function withSeries(body) {
+    if (fixedSeries) body.series_id = fixedSeries;
+    return body;
   }
-  applyRequestedSeries(seriesSelect);
-  applyRequestedSeries(registerSeriesSelect);
 
   function setStatus(el, message, kind) {
     if (!el) return;
@@ -159,11 +149,11 @@
     });
   }
 
-  function getAssertion(id, seriesId) {
+  function getAssertion(id) {
     if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.get) {
       return Promise.reject(new Error("このブラウザではパスキーを使えません。"));
     }
-    return postJson("/v1/auth/passkey/options", { series_id: seriesId, id: id }).then(function (opt) {
+    return postJson("/v1/auth/passkey/options", withSeries({ id: id })).then(function (opt) {
       var pk = opt.options;
       var publicKey = Object.assign({}, pk, {
         challenge: base64UrlToBytes(pk.challenge),
@@ -212,8 +202,6 @@
     registerCancelBtn.disabled = next;
     idInput.disabled = next;
     passwordInput.disabled = next;
-    seriesSelect.disabled = next;
-    registerSeriesSelect.disabled = next;
     registerIdInput.disabled = next;
     registerPasswordInput.disabled = next;
     registerConfirmInput.disabled = next;
@@ -225,7 +213,6 @@
     if (ev) ev.preventDefault();
     if (busy) return;
     var id = (idInput.value || "").trim();
-    var seriesId = seriesSelect.value;
     var password = passwordInput.value || "";
     if (!id) { setStatus(statusEl, "ID を入力してください。", "error"); idInput.focus(); return; }
     if (mode === "password" && !password) {
@@ -236,10 +223,10 @@
     setStatus(statusEl, "確認しています…", "");
     setBusy(true);
     var assertionPromise = mode === "passkey"
-      ? getAssertion(id, seriesId)
+      ? getAssertion(id)
       : Promise.resolve(null);
     assertionPromise.then(function (assertion) {
-      var body = { series_id: seriesId, id: id, mode: mode };
+      var body = withSeries({ id: id, mode: mode });
       if (mode === "password") body.password = password;
       if (assertion) body.passkey = assertion;
       return postJson("/v1/auth/login", body);
@@ -267,7 +254,6 @@
     if (ev) ev.preventDefault();
     if (busy) return;
     var id = (registerIdInput.value || "").trim();
-    var seriesId = registerSeriesSelect.value;
     var password = registerPasswordInput.value || "";
     var confirm = registerConfirmInput.value || "";
     if (!id) { setStatus(registerStatusEl, "ID を入力してください。", "error"); registerIdInput.focus(); return; }
@@ -278,7 +264,7 @@
     if (password !== confirm) { setStatus(registerStatusEl, "パスワードが一致しません。", "error"); registerConfirmInput.focus(); return; }
     setStatus(registerStatusEl, "作成しています…", "");
     setBusy(true);
-    postJson("/v1/auth/register", { series_id: seriesId, id: id, password: password }).then(function (res) {
+    postJson("/v1/auth/register", withSeries({ id: id, password: password })).then(function (res) {
       registerPasswordInput.value = "";
       registerConfirmInput.value = "";
       var creds = credentialsFromResponse(res);

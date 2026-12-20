@@ -1,0 +1,9 @@
+{
+  "name": "Artichoke Account",
+  "version": "2.0.0",
+  "description": "Artichoke Account のアカウント管理画面（mosaicboard v5）",
+  "entry": { "ui": "main.ui", "wren": "logic.wren" },
+  "theme": { "primary": "#00BBBB" },
+  "transition": "smooth",
+  "runtime": { "logLevel": "info", "appClass": "App" }
+}

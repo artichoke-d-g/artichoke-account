@@ -321,15 +321,15 @@ test("logout UI page, CSP, origin allowlist and CORS headers", async () => {
   const selfOrigin = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: "https://artichoke.example" });
   assert.notEqual(selfOrigin.json?.error?.code, "origin_not_allowed", "same-origin request from /login must not be rejected");
   assert.equal(selfOrigin.status, 400);
-  assert.equal(selfOrigin.json.error.code, "unknown_series");
+  assert.equal(selfOrigin.json.error.code, "invalid_id", "no series_id is required any more (auto-detected); the empty body fails on the missing ID");
   const selfPasskeyOpts = await w.artichoke({ path: "/v1/auth/passkey/options", body: {}, origin: "https://artichoke.example" });
   assert.notEqual(selfPasskeyOpts.json?.error?.code, "origin_not_allowed");
-  assert.equal(selfPasskeyOpts.json.error.code, "unknown_series");
+  assert.equal(selfPasskeyOpts.json.error.code, "invalid_id");
   // A production-shaped host: same origin passes, a different host is still rejected.
   const prodBase = "https://artichoke-account.artichoke-dg.workers.dev";
   const prodSelf = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: prodBase, base: prodBase });
   assert.equal(prodSelf.status, 400);
-  assert.equal(prodSelf.json.error.code, "unknown_series");
+  assert.equal(prodSelf.json.error.code, "invalid_id");
   const prodOther = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: "https://artichoke.example", base: prodBase });
   assert.equal(prodOther.status, 403);
   assert.equal(prodOther.json.error.code, "origin_not_allowed");
@@ -341,7 +341,7 @@ test("logout UI page, CSP, origin allowlist and CORS headers", async () => {
   assert.equal(adminWrong.status, 401);
 });
 
-test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (password/passkey) and series selector (Sentaro)", async () => {
+test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (password/passkey) and no series picker", async () => {
   for (const path of ["/login", "/ui/login"]) {
     const page = await w.artichoke({ method: "GET", path });
     assert.equal(page.status, 200, `${path} must be 200`);
@@ -365,14 +365,18 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
     // Two tabs: ログイン / 新規作成 (underline tabs like 0F8 Account)
     assert.match(page.text, /data-mode="login"[^>]*>ログイン<\/button>/);
     assert.match(page.text, /data-mode="register"[^>]*>新規作成<\/button>/);
-    // Mode switch: password / passkey only (2 choices) + series selection (Sentaro)
+    // Mode switch: password / passkey only (2 choices). The series is never chosen here:
+    // no <select>, no series label, no Sentaro option in either tab.
     for (const id of [
-      "login-form", "series", "mode-password", "mode-passkey", "id", "password", "password-field", "submit", "cancel", "status",
-      "register-form", "register-series", "register-id", "register-password", "register-password-confirm", "register-submit", "register-cancel", "register-status",
+      "login-form", "mode-password", "mode-passkey", "id", "password", "password-field", "submit", "cancel", "status",
+      "register-form", "register-id", "register-password", "register-password-confirm", "register-submit", "register-cancel", "register-status",
     ]) {
       assert.match(page.text, new RegExp(`id="${id}"`), `missing element #${id}`);
     }
-    assert.match(page.text, /<option value="sentaro"[^>]*>Sentaro<\/option>/);
+    assert.ok(!/<select\b/i.test(page.text), "the login page must not contain a <select> series picker");
+    assert.ok(!/id="series"/.test(page.text) && !/id="register-series"/.test(page.text), "no series select element may remain");
+    assert.ok(!page.text.includes("系列"), "the series label must not appear on the login page");
+    assert.ok(!page.text.includes("Sentaro"), "no series name may be offered on the login page");
     assert.match(page.text, /data-mode="password"/);
     assert.match(page.text, /data-mode="passkey"/);
     assert.ok(!/data-mode="both"/.test(page.text), "the 'both' login tab must be removed");
@@ -410,6 +414,14 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
   assert.match(js.text, /textContent/);
   assert.match(js.text, /initialize|setTab\(params\.get\("tab"\)/);
   assert.match(js.text, /register-password-confirm/);
+  // Hidden series: only a valid ?series=... from the opening app is passed through; otherwise
+  // series_id is omitted so the Worker auto-detects the series.
+  assert.match(js.text, /params\.get\("series"\)/);
+  assert.match(js.text, /fixedSeries/);
+  assert.match(js.text, /withSeries\(/);
+  assert.ok(!/getElementById\("series"\)/.test(js.text), "login.js must not look up a series select");
+  assert.ok(!/seriesSelect/.test(js.text), "no series select handling may remain in login.js");
+  assert.ok(!/series_id:\s*seriesId/.test(js.text), "series_id must not be sent unconditionally");
   assert.ok(!/\bboth\b/.test(js.text), "login.js must not expose the legacy 'both' mode");
   assert.ok(!js.text.includes("両方"), "login.js must not mention '両方'");
   assert.ok(!/\b(innerHTML|outerHTML|document\.write|insertAdjacentHTML|eval|Function\()/.test(js.text), "login JS must not use unsafe DOM sinks");
@@ -528,4 +540,102 @@ test("register: duplicate ID, invalid input and unknown series are rejected with
 
   assert.equal((await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n, countBefore);
   assert.equal((await w.artichokeDb.prepare("SELECT COUNT(*) AS n FROM tokens").first()).n, tokenCountBefore);
+});
+
+test("login/register/passkey without series_id: the owning series is detected automatically across enabled series", async () => {
+  // --- password: alice lives on sentaro (the first enabled series) ---
+  const before = { b: w.seriesB.state.verifyCalls, c: w.seriesC.state.verifyCalls };
+  const res = await w.artichoke({ path: "/v1/auth/login", body: { id: "alice", mode: "password", password: "password123" } });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.id, "alice");
+  assert.equal(res.json.series_id, "sentaro", "the owning series is returned to the client");
+  assert.equal(res.json.sync.status, "full");
+  assert.match(res.json.token_id, /^tok/);
+  assert.match(res.json.decrypt_key, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(res.json.sync.results.length, 2, "every other series still receives the token hash");
+  // While sentaro verified the login the central token was still pending (owning series not yet written).
+  const pendingState = w.sentaroObs.verifyTokenStates.at(-1);
+  assert.equal(pendingState.status, "pending");
+  assert.equal(w.sentaroObs.verifyPayloads.at(-1).password, "password123");
+  assert.equal(w.sentaroObs.verifyPayloads.at(-1).series_id, undefined);
+  const row = await w.artichokeDb.prepare("SELECT * FROM tokens WHERE token_id = ?").bind(res.json.token_id).first();
+  assert.equal(row.status, "active");
+  assert.equal(row.series_id, "sentaro");
+  assert.equal(row.login_mode, "password");
+  assert.equal(w.seriesB.state.verifyCalls, before.b, "series-b is not asked once sentaro verified the account");
+  assert.equal(w.seriesC.state.verifyCalls, before.c);
+  // The issued token works for data requests against the detected series.
+  const data = await w.artichoke({ path: "/v1/data", body: { id: "alice", token_id: res.json.token_id, decrypt_key: res.json.decrypt_key, request_id: "auto-series-1", request: { method: "GET", path: "/v1/storage/list" } } });
+  assert.equal(data.status, 200, data.text);
+  assert.equal(data.json.series_id, "sentaro");
+
+  // --- wrong password / unknown ID: every enabled series is asked, then invalid_credentials ---
+  const bBefore = w.seriesB.state.verifyCalls;
+  const bad = await w.artichoke({ path: "/v1/auth/login", body: { id: "alice", mode: "password", password: "wrong-password-x" } });
+  assert.equal(bad.status, 401);
+  assert.equal(bad.json.error.code, "invalid_credentials");
+  assert.ok(w.seriesB.state.verifyCalls > bBefore, "the search continued to the other enabled series");
+  const rejected = await w.artichokeDb.prepare("SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND status = 'rejected'").bind("alice").first();
+  assert.ok(rejected.n >= 1, "the pending token is marked rejected");
+  const nobody = await w.artichoke({ path: "/v1/auth/login", body: { id: "zz-nobody", mode: "password", password: "password123" } });
+  assert.equal(nobody.status, 401);
+  assert.equal(nobody.json.error.code, "invalid_credentials");
+
+  // --- a second series: an account living on series-b is found there ---
+  w.seriesB.state.accounts.set("carol", "carolpass99");
+  const cBefore = w.seriesC.state.verifyCalls;
+  const carol = await w.artichoke({ path: "/v1/auth/login", body: { id: "carol", mode: "password", password: "carolpass99" } });
+  assert.equal(carol.status, 200, carol.text);
+  assert.equal(carol.json.id, "carol");
+  assert.equal(carol.json.series_id, "series-b");
+  assert.equal(carol.json.sync.status, "full");
+  assert.equal(carol.json.sync.results.length, 2, "sentaro and series-c receive the token hash");
+  const carolRow = await w.artichokeDb.prepare("SELECT * FROM tokens WHERE token_id = ?").bind(carol.json.token_id).first();
+  assert.equal(carolRow.status, "active");
+  assert.equal(carolRow.series_id, "series-b");
+  assert.equal(w.seriesC.state.verifyCalls, cBefore, "series-c was not asked because series-b already verified carol");
+  assert.equal(w.seriesC.calls.filter((c) => c.path === "/v1/artichoke/store-token-hash").at(-1).body.id, "carol");
+  const carolWrong = await w.artichoke({ path: "/v1/auth/login", body: { id: "carol", mode: "password", password: "nope-nope" } });
+  assert.equal(carolWrong.status, 401);
+  assert.equal(carolWrong.json.error.code, "invalid_credentials");
+  w.seriesB.state.accounts.delete("carol");
+
+  // --- passkey: options and login without series_id use the passkey's own series ---
+  const creds = (await w.login("bob")).json;
+  const optRes = await w.artichoke({ path: "/v1/passkeys/register/options", body: { id: "bob", token_id: creds.token_id, decrypt_key: creds.decrypt_key } });
+  assert.equal(optRes.status, 200, optRes.text);
+  const authenticator = new SoftwareAuthenticator({ rpId: "artichoke-d-g.github.io", origin: "https://artichoke-d-g.github.io" });
+  const credential = await authenticator.makeCredential({ challenge: optRes.json.options.challenge });
+  const reg = await w.artichoke({ path: "/v1/passkeys/register", body: { id: "bob", token_id: creds.token_id, decrypt_key: creds.decrypt_key, challenge_id: optRes.json.challenge_id, credential, label: "auto key" } });
+  assert.equal(reg.status, 201, reg.text);
+  const pkOpt = await w.artichoke({ path: "/v1/auth/passkey/options", body: { id: "bob" } });
+  assert.equal(pkOpt.status, 200, pkOpt.text);
+  assert.ok(pkOpt.json.options.allowCredentials.length >= 1);
+  const assertion = await authenticator.makeAssertion({ challenge: pkOpt.json.options.challenge, challenge_id: pkOpt.json.challenge_id });
+  const pkLogin = await w.artichoke({ path: "/v1/auth/login", body: { id: "bob", mode: "passkey", passkey: assertion } });
+  assert.equal(pkLogin.status, 200, pkLogin.text);
+  assert.equal(pkLogin.json.id, "bob");
+  assert.equal(pkLogin.json.series_id, "sentaro");
+  assert.equal(pkLogin.json.login_mode, "passkey");
+  const pkRow = await w.artichokeDb.prepare("SELECT * FROM tokens WHERE token_id = ?").bind(pkLogin.json.token_id).first();
+  assert.equal(pkRow.series_id, "sentaro");
+  assert.equal(pkRow.status, "active");
+
+  // --- register without series_id lands on the primary (default) series: sentaro ---
+  const reg2 = await w.artichoke({ path: "/v1/auth/register", body: { id: "AutoReg", password: "autoregpass1" } });
+  assert.equal(reg2.status, 201, reg2.text);
+  assert.equal(reg2.json.registered, true);
+  assert.equal(reg2.json.series_id, "sentaro");
+  assert.equal(reg2.json.id, "autoreg");
+  const acc = await w.sentaroDb.prepare("SELECT id FROM accounts WHERE id = ?").bind("autoreg").first();
+  assert.ok(acc, "the account exists on the default series sentaro");
+  const regLogin = await w.artichoke({ path: "/v1/auth/login", body: { id: "autoreg", mode: "password", password: "autoregpass1" } });
+  assert.equal(regLogin.status, 200, regLogin.text);
+  assert.equal(regLogin.json.series_id, "sentaro");
+
+  // --- an explicit series_id still picks that series (and an unknown one is refused) ---
+  const explicitBad = await w.artichoke({ path: "/v1/auth/login", body: { series_id: "nope", id: "alice", mode: "password", password: "password123" } });
+  assert.equal(explicitBad.status, 400);
+  assert.equal(explicitBad.json.error.code, "unknown_series");
 });

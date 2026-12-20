@@ -39,11 +39,10 @@ export const LOGIN_HTML = `<!doctype html>
   .account-hidden { display: none; }
   .account-field { display: flex; flex-direction: column; gap: 7px; }
   .account-field label, .account-label { color: #3c4043; font-size: 14px; font-weight: 500; line-height: 1.4; }
-  .account-field input, .account-field select { width: 100%; min-height: 52px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 4px; outline: none; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; line-height: 1.4; transition: border-color 120ms ease, box-shadow 120ms ease; }
-  .account-field select { appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 20px) 50%, calc(100% - 15px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; padding-right: 36px; }
-  .account-field input:hover, .account-field select:hover { border-color: #9aa0a6; }
-  .account-field input:focus, .account-field select:focus { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
-  .account-field input:disabled, .account-field select:disabled { background: var(--page); color: #80868b; cursor: not-allowed; }
+  .account-field input { width: 100%; min-height: 52px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 4px; outline: none; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; line-height: 1.4; transition: border-color 120ms ease, box-shadow 120ms ease; }
+  .account-field input:hover { border-color: #9aa0a6; }
+  .account-field input:focus { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+  .account-field input:disabled { background: var(--page); color: #80868b; cursor: not-allowed; }
   .account-field input:user-invalid { border-color: var(--danger); }
   .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 0; padding: 4px; border-radius: 12px; background: #f1f3f4; }
   .mode { min-height: 40px; padding: 8px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
@@ -76,7 +75,7 @@ export const LOGIN_HTML = `<!doctype html>
     .account-title { font-size: 22px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .account-tab, .account-field input, .account-field select, .btn, .mode { transition: none; }
+    .account-tab, .account-field input, .btn, .mode { transition: none; }
   }
 </style>
 </head>
@@ -98,12 +97,6 @@ export const LOGIN_HTML = `<!doctype html>
     </div>
 
     <form id="login-form" class="account-form" novalidate>
-      <div class="account-field">
-        <label for="series">系列</label>
-        <select id="series" name="series">
-          <option value="sentaro" selected>Sentaro</option>
-        </select>
-      </div>
       <div class="account-field">
         <span class="account-label" id="login-method-label">ログイン方法</span>
         <div class="modes" role="tablist" aria-labelledby="login-method-label">
@@ -128,12 +121,6 @@ export const LOGIN_HTML = `<!doctype html>
     </form>
 
     <form id="register-form" class="account-form account-hidden" novalidate>
-      <div class="account-field">
-        <label for="register-series">系列</label>
-        <select id="register-series" name="series">
-          <option value="sentaro" selected>Sentaro</option>
-        </select>
-      </div>
       <div class="account-field">
         <label for="register-id">ID</label>
         <input id="register-id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required>
@@ -182,8 +169,6 @@ export const LOGIN_JS = `(function () {
   var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".account-tab"));
   var loginForm = document.getElementById("login-form");
   var registerForm = document.getElementById("register-form");
-  var seriesSelect = document.getElementById("series");
-  var registerSeriesSelect = document.getElementById("register-series");
   var idInput = document.getElementById("id");
   var passwordInput = document.getElementById("password");
   var passwordField = document.getElementById("password-field");
@@ -201,23 +186,15 @@ export const LOGIN_JS = `(function () {
   var mode = "password";
   var busy = false;
 
+  // The series is never chosen on this screen. An app opened with ?series=... (a series app
+  // such as Sentaro) keeps using that series silently; without it (Artichoke itself) no series
+  // is sent and the central Worker finds the account in every enabled series automatically.
   var requestedSeries = params.get("series") || "";
-  function applyRequestedSeries(select) {
-    if (!select || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries)) return;
-    var hasOption = false;
-    for (var i = 0; i < select.options.length; i++) {
-      if (select.options[i].value === requestedSeries) { hasOption = true; break; }
-    }
-    if (!hasOption) {
-      var opt = document.createElement("option");
-      opt.value = requestedSeries;
-      opt.textContent = requestedSeries;
-      select.appendChild(opt);
-    }
-    select.value = requestedSeries;
+  var fixedSeries = /^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries) ? requestedSeries : "";
+  function withSeries(body) {
+    if (fixedSeries) body.series_id = fixedSeries;
+    return body;
   }
-  applyRequestedSeries(seriesSelect);
-  applyRequestedSeries(registerSeriesSelect);
 
   function setStatus(el, message, kind) {
     if (!el) return;
@@ -324,11 +301,11 @@ export const LOGIN_JS = `(function () {
     });
   }
 
-  function getAssertion(id, seriesId) {
+  function getAssertion(id) {
     if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.get) {
       return Promise.reject(new Error("このブラウザではパスキーを使えません。"));
     }
-    return postJson("/v1/auth/passkey/options", { series_id: seriesId, id: id }).then(function (opt) {
+    return postJson("/v1/auth/passkey/options", withSeries({ id: id })).then(function (opt) {
       var pk = opt.options;
       var publicKey = Object.assign({}, pk, {
         challenge: base64UrlToBytes(pk.challenge),
@@ -377,8 +354,6 @@ export const LOGIN_JS = `(function () {
     registerCancelBtn.disabled = next;
     idInput.disabled = next;
     passwordInput.disabled = next;
-    seriesSelect.disabled = next;
-    registerSeriesSelect.disabled = next;
     registerIdInput.disabled = next;
     registerPasswordInput.disabled = next;
     registerConfirmInput.disabled = next;
@@ -390,7 +365,6 @@ export const LOGIN_JS = `(function () {
     if (ev) ev.preventDefault();
     if (busy) return;
     var id = (idInput.value || "").trim();
-    var seriesId = seriesSelect.value;
     var password = passwordInput.value || "";
     if (!id) { setStatus(statusEl, "ID を入力してください。", "error"); idInput.focus(); return; }
     if (mode === "password" && !password) {
@@ -401,10 +375,10 @@ export const LOGIN_JS = `(function () {
     setStatus(statusEl, "確認しています…", "");
     setBusy(true);
     var assertionPromise = mode === "passkey"
-      ? getAssertion(id, seriesId)
+      ? getAssertion(id)
       : Promise.resolve(null);
     assertionPromise.then(function (assertion) {
-      var body = { series_id: seriesId, id: id, mode: mode };
+      var body = withSeries({ id: id, mode: mode });
       if (mode === "password") body.password = password;
       if (assertion) body.passkey = assertion;
       return postJson("/v1/auth/login", body);
@@ -432,7 +406,6 @@ export const LOGIN_JS = `(function () {
     if (ev) ev.preventDefault();
     if (busy) return;
     var id = (registerIdInput.value || "").trim();
-    var seriesId = registerSeriesSelect.value;
     var password = registerPasswordInput.value || "";
     var confirm = registerConfirmInput.value || "";
     if (!id) { setStatus(registerStatusEl, "ID を入力してください。", "error"); registerIdInput.focus(); return; }
@@ -443,7 +416,7 @@ export const LOGIN_JS = `(function () {
     if (password !== confirm) { setStatus(registerStatusEl, "パスワードが一致しません。", "error"); registerConfirmInput.focus(); return; }
     setStatus(registerStatusEl, "作成しています…", "");
     setBusy(true);
-    postJson("/v1/auth/register", { series_id: seriesId, id: id, password: password }).then(function (res) {
+    postJson("/v1/auth/register", withSeries({ id: id, password: password })).then(function (res) {
       registerPasswordInput.value = "";
       registerConfirmInput.value = "";
       var creds = credentialsFromResponse(res);

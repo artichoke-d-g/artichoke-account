@@ -323,14 +323,16 @@ async function verifyPasskeyForLogin(env, { id, seriesId, passkey }) {
   });
   await env.DB.prepare("UPDATE webauthn_challenges SET used = 1 WHERE challenge_id = ?").bind(challenge_id).run();
   await env.DB.prepare("UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?").bind(result.signCount, nowMs(), credentialId).run();
-  return { credentialId, userVerified: result.userVerified };
+  return { credentialId, userVerified: result.userVerified, seriesId: pk.series_id || seriesId || "" };
 }
 
+// The account-management screen is common to every series: when the caller does not name a
+// series (series_id omitted / empty), the central Worker finds the owning series itself.
 async function handleLogin(request, env) {
   const body = await readJsonBody(request);
-  const seriesId = String(body.series_id || "");
-  const series = await getSeries(env, seriesId);
-  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const requestedSeriesId = typeof body.series_id === "string" ? body.series_id.trim() : "";
+  const explicitSeries = requestedSeriesId ? await getSeries(env, requestedSeriesId) : null;
+  if (requestedSeriesId && (!explicitSeries || !explicitSeries.enabled)) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
   const id = normalizeUserId(body.id);
   const mode = String(body.mode || "password");
   if (!["password", "passkey", "both"].includes(mode)) throw new ApiError(400, "invalid_mode", "mode must be password, passkey or both.");
@@ -342,7 +344,23 @@ async function handleLogin(request, env) {
   // Step 1 (continued): passkey assertion verification completes here, before any token is issued.
   let passkeyProof = null;
   if (mode === "passkey" || mode === "both") {
-    passkeyProof = await verifyPasskeyForLogin(env, { id, seriesId, passkey: body.passkey });
+    passkeyProof = await verifyPasskeyForLogin(env, { id, seriesId: requestedSeriesId, passkey: body.passkey });
+  }
+
+  // Owning series: explicit when series_id is given; otherwise detected automatically.
+  //  - passkey login: the passkey record knows its series.
+  //  - password login: every enabled series is asked in turn until one verifies the account.
+  let series = explicitSeries;
+  if (!series && passkeyProof) {
+    const pkSeries = passkeyProof.seriesId ? await getSeries(env, passkeyProof.seriesId) : null;
+    if (pkSeries && pkSeries.enabled) series = pkSeries;
+    else throw new ApiError(401, "invalid_credentials", "ID or credentials are incorrect.");
+  }
+  const autoDetect = !series;
+  let candidates = [];
+  if (autoDetect) {
+    candidates = await listSeries(env, { enabledOnly: true });
+    if (candidates.length === 0) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
   }
 
   const now = nowMs();
@@ -354,9 +372,10 @@ async function handleLogin(request, env) {
   const keyCheck = await keyCheckOf(decryptKey);
 
   // Step 2: issue token + token_id as pending; token hash + login info go to the series server (pending until verified).
+  // For auto-detection the owning series is written once verification tells us which series it is.
   await env.DB.prepare(
     "INSERT INTO tokens (token_id,user_id,series_id,token_hash,token_ciphertext,key_check,issued_at,expires_at,renew_after,status,sync_status,failed_series,login_mode,created_by,created_at) VALUES (?,?,?,?,NULL,?,?,?,?,'pending','pending','[]',?,?,?)"
-  ).bind(tokenId, id, seriesId, tokenHash, keyCheck, now, now + TOKEN_TTL_MS, now + RENEW_AFTER_MS, mode, "login", now).run();
+  ).bind(tokenId, id, series ? series.series_id : "", tokenHash, keyCheck, now, now + TOKEN_TTL_MS, now + RENEW_AFTER_MS, mode, "login", now).run();
 
   const verifyPayload = {
     id, mode, token_id: tokenId, token_hash: tokenHash, issued_at: now, expires_at: now + TOKEN_TTL_MS,
@@ -364,23 +383,58 @@ async function handleLogin(request, env) {
   if (mode === "password" || mode === "both") verifyPayload.password = password;
   if (passkeyProof) verifyPayload.passkey = { credential_id: passkeyProof.credentialId, verified: true };
 
+  const isVerifiedResponse = (res) => res.status >= 200 && res.status < 300 && res.json && res.json.ok !== false && res.json.verified === true;
+
   // Step 3: owning series verifies login information.
-  let verifyRes;
-  try {
-    verifyRes = await callSeriesOnce(env, series, "POST", "/v1/artichoke/verify", verifyPayload);
-  } catch (e) {
-    await env.DB.prepare("UPDATE tokens SET status='rejected', revoke_reason=? WHERE token_id=?").bind("series_unavailable", tokenId).run();
-    throw new ApiError(502, "series_unavailable", "The series server could not be reached for verification.");
-  }
-  const verified = verifyRes.status >= 200 && verifyRes.status < 300 && verifyRes.json && verifyRes.json.ok !== false && verifyRes.json.verified === true;
-  if (!verified) {
-    await env.DB.prepare("UPDATE tokens SET status='rejected', revoke_reason=? WHERE token_id=?").bind("verification_failed", tokenId).run();
-    await audit(env, "login.rejected", { user_id: id, token_id: tokenId, detail: { series_id: seriesId, status: verifyRes.status } });
-    if (verifyRes.status === 401 || verifyRes.status === 403 || verifyRes.status === 400) {
-      throw new ApiError(401, "invalid_credentials", "ID or credentials are incorrect.");
+  let verified = false;
+  if (autoDetect) {
+    const attempts = [];
+    let sawInvalidCredentials = false;
+    let unreachable = 0;
+    for (const candidate of candidates) {
+      let res;
+      try {
+        res = await callSeriesOnce(env, candidate, "POST", "/v1/artichoke/verify", verifyPayload);
+      } catch (e) {
+        // During auto-detection a series that cannot be reached does not stop the search.
+        attempts.push({ series_id: candidate.series_id, status: 0 });
+        unreachable++;
+        continue;
+      }
+      attempts.push({ series_id: candidate.series_id, status: res.status });
+      if (isVerifiedResponse(res)) { series = candidate; verified = true; break; }
+      if (res.status === 400 || res.status === 401 || res.status === 403) sawInvalidCredentials = true;
     }
-    throw new ApiError(502, "series_verification_error", "Series verification failed.");
+    if (!verified) {
+      await env.DB.prepare("UPDATE tokens SET status='rejected', revoke_reason=? WHERE token_id=?")
+        .bind(sawInvalidCredentials ? "verification_failed" : "series_unavailable", tokenId).run();
+      await audit(env, "login.rejected", { user_id: id, token_id: tokenId, detail: { series_id: null, auto: true, attempts } });
+      if (sawInvalidCredentials) {
+        throw new ApiError(401, "invalid_credentials", "ID or credentials are incorrect.");
+      }
+      if (unreachable > 0 || candidates.length === 0) throw new ApiError(502, "series_unavailable", "The series server could not be reached for verification.");
+      throw new ApiError(502, "series_verification_error", "Series verification failed.");
+    }
+    await env.DB.prepare("UPDATE tokens SET series_id = ? WHERE token_id = ?").bind(series.series_id, tokenId).run();
+  } else {
+    let verifyRes;
+    try {
+      verifyRes = await callSeriesOnce(env, series, "POST", "/v1/artichoke/verify", verifyPayload);
+    } catch (e) {
+      await env.DB.prepare("UPDATE tokens SET status='rejected', revoke_reason=? WHERE token_id=?").bind("series_unavailable", tokenId).run();
+      throw new ApiError(502, "series_unavailable", "The series server could not be reached for verification.");
+    }
+    verified = isVerifiedResponse(verifyRes);
+    if (!verified) {
+      await env.DB.prepare("UPDATE tokens SET status='rejected', revoke_reason=? WHERE token_id=?").bind("verification_failed", tokenId).run();
+      await audit(env, "login.rejected", { user_id: id, token_id: tokenId, detail: { series_id: series.series_id, status: verifyRes.status } });
+      if (verifyRes.status === 401 || verifyRes.status === 403 || verifyRes.status === 400) {
+        throw new ApiError(401, "invalid_credentials", "ID or credentials are incorrect.");
+      }
+      throw new ApiError(502, "series_verification_error", "Series verification failed.");
+    }
   }
+  const seriesId = series.series_id;
 
   // Step 4: notify ALL other series with the same token hash. The client gets nothing until this completes.
   const others = (await listSeries(env, { enabledOnly: true })).filter((s) => s.series_id !== seriesId);
@@ -428,7 +482,10 @@ function validateRegisterPassword(value) {
 
 async function handleRegister(request, env) {
   const body = await readJsonBody(request);
-  const seriesId = String(body.series_id || "");
+  const requestedSeriesId = typeof body.series_id === "string" ? body.series_id.trim() : "";
+  // No series named: create on the primary series (DEFAULT_SERIES_ID, falling back to "sentaro").
+  const configured = typeof env.DEFAULT_SERIES_ID === "string" ? env.DEFAULT_SERIES_ID.trim() : "";
+  const seriesId = requestedSeriesId || (/^[a-z0-9][a-z0-9_-]{1,31}$/.test(configured) ? configured : "sentaro");
   const series = await getSeries(env, seriesId);
   if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
   const id = validateRegisterId(body.id);
@@ -707,9 +764,13 @@ async function handleLogout(request, env) {
 
 async function handlePasskeyAuthOptions(request, env) {
   const body = await readJsonBody(request);
-  const seriesId = String(body.series_id || "");
-  const series = await getSeries(env, seriesId);
-  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  // series_id is optional: without it the passkey is looked up across every series.
+  const requestedSeriesId = typeof body.series_id === "string" ? body.series_id.trim() : "";
+  if (requestedSeriesId) {
+    const series = await getSeries(env, requestedSeriesId);
+    if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  }
+  const seriesId = requestedSeriesId;
   const id = normalizeUserId(body.id);
   const pks = await env.DB.prepare("SELECT credential_id FROM passkeys WHERE user_id = ? ORDER BY created_at").bind(id).all();
   const challengeId = genId("chl");

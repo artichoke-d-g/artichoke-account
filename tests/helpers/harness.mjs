@@ -87,7 +87,7 @@ export async function setupWorld() {
     const calls = [];
     const tokens = new Map();
     const dedup = new Map();
-    const state = { failing: false, delayMs: 0, attempts: 0, revokeCalls: 0, storeCalls: 0, dataCalls: 0, notifiedAt: 0 };
+    const state = { failing: false, delayMs: 0, attempts: 0, revokeCalls: 0, storeCalls: 0, dataCalls: 0, notifiedAt: 0, accounts: new Map(), verifyCalls: 0 };
     async function handler(req) {
       const url = new URL(req.url);
       const path = url.pathname;
@@ -120,7 +120,17 @@ export async function setupWorld() {
         dedup.set(body.request_id, out);
         return json(out, 200);
       }
-      if (path === "/v1/artichoke/verify") return json({ ok: true, verified: true, user: { id: body.id } });
+      if (path === "/v1/artichoke/verify") {
+        // Behaves like a real series: only accounts in state.accounts verify, with their password.
+        state.verifyCalls++;
+        const expectedPassword = state.accounts.get(body.id);
+        const passwordOk = body.mode === "passkey" ? !!(body.passkey && body.passkey.verified === true) : body.password === expectedPassword;
+        if (expectedPassword === undefined || !passwordOk) {
+          return json({ ok: false, error: { code: "invalid_credentials", message: "ID or credentials are incorrect." } }, 401);
+        }
+        tokens.set(body.token_id, body.token_hash);
+        return json({ ok: true, verified: true, user: { id: body.id }, token_id: body.token_id });
+      }
       return json({ ok: false, error: { code: "not_found" } }, 404);
     }
     return { host, handler, calls, tokens, dedup, state };

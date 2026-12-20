@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>詳細・開発者向け — Artichoke Account</title>
+  <meta name="description" content="Artichoke Account の詳細・開発者向けコンソールです。セッション、同期状態、ストレージ、移行結果を確認します。">
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="canonical" href="https://artichoke-d-g.github.io/artichoke-account/developer.html">
+  <meta name="theme-color" content="#00BBBB">
+  <link rel="icon" href="./logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./developer.css">
+  <script type="module" src="./developer.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="Artichoke Account">
+        <img src="./logo.svg" alt="" width="22" height="22">
+        <span>Artichoke Account</span>
+      </a>
+      <span class="eyebrow">詳細・開発者向け</span>
+      <button id="refresh-dashboard" class="icon-button" type="button" aria-label="アカウント情報を更新" title="更新" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4"></path>
+          <path d="M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="account-page">
+    <section id="login-card" class="login-section" aria-labelledby="login-title">
+      <img class="login-logo" src="./logo.svg" alt="" width="64" height="64">
+      <h1 id="login-title">Artichoke Account</h1>
+      <p class="login-lead">アカウント情報と、この端末のログイン状態を管理します。<br>ログイン画面から新しいアカウントを作成することもできます。</p>
+      <div class="login-actions">
+        <button id="dashboard-login" class="btn primary" type="button">ログイン</button>
+        <button id="dashboard-register" class="btn outlined" type="button">新規作成</button>
+      </div>
+      <p id="dashboard-login-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="dashboard-card" class="dashboard account-hidden" aria-labelledby="dashboard-title">
+      <div class="dashboard-hero">
+        <div id="account-avatar" class="avatar" aria-hidden="true">A</div>
+        <div class="hero-copy">
+          <p class="eyebrow">ログイン中</p>
+          <h1 id="dashboard-title">こんにちは</h1>
+          <p class="hero-id">アカウント ID: <strong id="account-id">—</strong></p>
+        </div>
+      </div>
+
+      <p id="dashboard-status" class="status" role="status" aria-live="polite"></p>
+
+      <section class="group" aria-labelledby="session-title">
+        <div class="group-heading">
+          <h2 id="session-title">セッション</h2>
+          <p>この端末に保存されている認証状態です。復号キーはこの端末のブラウザにのみ保存されています。</p>
+        </div>
+        <div class="card">
+          <dl class="meta-grid">
+            <dt>アカウント ID</dt><dd id="meta-id">—</dd>
+            <dt>系列</dt><dd id="meta-series">—</dd>
+            <dt>token_id</dt><dd id="meta-token" class="mono">—</dd>
+            <dt>同期状態</dt><dd id="meta-sync">—</dd>
+            <dt>有効期限</dt><dd id="meta-expires">—</dd>
+            <dt>24h 更新予定</dt><dd id="meta-renew">—</dd>
+            <dt>ログイン方式</dt><dd id="meta-mode">—</dd>
+            <dt>端末専用復号キー</dt><dd id="meta-key" class="mono">—</dd>
+          </dl>
+          <div class="row end">
+            <button id="btn-renew" class="btn outlined" type="button">トークンを更新</button>
+          </div>
+          <p id="session-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="passkey-title">
+        <div class="group-heading">
+          <h2 id="passkey-title">パスキー</h2>
+          <p>この端末の生体認証や画面ロックを使って、パスワードなしでログインできるようにします。</p>
+        </div>
+        <div class="card">
+          <ul id="passkey-list" class="passkey-list" hidden></ul>
+          <p id="passkey-empty" class="empty">登録されているパスキーはありません。</p>
+          <div class="field">
+            <label for="passkey-label">新しいパスキーのラベル</label>
+            <input id="passkey-label" class="input" type="text" maxlength="80" placeholder="例: iPhone" autocomplete="off">
+          </div>
+          <div class="row end">
+            <button id="btn-passkey-register" class="btn tonal" type="button">パスキーを登録</button>
+          </div>
+          <p id="passkey-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="migrate-title">
+        <div class="group-heading">
+          <h2 id="migrate-title">0F8 データの移行</h2>
+          <p>既存の 0F8 アカウントに保存されているデータを復号して、新しいストレージへ複製します。元のデータは変更しません。</p>
+        </div>
+        <div class="card">
+          <form id="migrate-form" class="form" novalidate>
+            <div class="field">
+              <label for="migrate-password">パスワード</label>
+              <input id="migrate-password" class="input" type="password" autocomplete="off" required>
+            </div>
+            <div class="row end">
+              <button id="migrate-submit" class="btn primary" type="submit">移行する</button>
+            </div>
+            <p class="hint">パスワードは送信前に画面からクリアし、保存しません。</p>
+          </form>
+          <p id="migrate-status" class="status" role="status" aria-live="polite"></p>
+          <div id="migrate-result" class="result" hidden></div>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="storage-title">
+        <div class="group-heading">
+          <h2 id="storage-title">新ストレージ <code>artichoke_storage</code></h2>
+          <p>パスは平文、値は暗号化して保存されます。保存・取得・一覧をここから確認できます。</p>
+        </div>
+        <div class="card">
+          <div class="field-row">
+            <div class="field">
+              <label for="storage-path">パス</label>
+              <input id="storage-path" class="input mono" type="text" placeholder="例: notes/hello.txt" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="storage-prefix">一覧の prefix</label>
+              <input id="storage-prefix" class="input mono" type="text" placeholder="空 = すべて" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+          <div class="field">
+            <label for="storage-value">値</label>
+            <textarea id="storage-value" class="input mono" rows="4" spellcheck="false" placeholder="保存する値"></textarea>
+          </div>
+          <div class="row">
+            <button id="btn-storage-put" class="btn primary" type="button">保存</button>
+            <button id="btn-storage-get" class="btn outlined" type="button">取得</button>
+            <button id="btn-storage-list" class="btn outlined" type="button">一覧</button>
+          </div>
+          <p id="storage-status" class="status" role="status" aria-live="polite"></p>
+          <div id="storage-list" class="result" hidden></div>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="logout-title">
+        <div class="group-heading">
+          <h2 id="logout-title">ログアウト</h2>
+          <p>確認画面を開き、すべての系列サービスからこの端末のトークンを無効にします。</p>
+        </div>
+        <div class="card">
+          <div class="row end">
+            <button id="btn-logout" class="btn outlined" type="button">ログアウト</button>
+          </div>
+          <p id="logout-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+    </section>
+
+    <footer class="footer">
+      <img src="./logo.svg" alt="" width="22" height="22">
+      <p class="footer-tagline">A wonderful ecosystem for you.</p>
+      <p class="footer-signature">We are Artichoke.</p>
+    </footer>
+  </main>
+</body>
+</html>

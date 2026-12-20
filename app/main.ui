@@ -1,0 +1,153 @@
+<window transition="smooth" back="false">
+  <column id="page" spacing="0">
+
+    <!-- ============================================================
+         未ログイン：入口（ロゴ・説明・ログイン / 新規作成）
+         ============================================================ -->
+    <column id="gate" spacing="0">
+      <image id="gateLogo" src="../logo.svg" width="64" height="64"/>
+      <text id="gateTitle" size="32">Artichoke Account</text>
+      <text id="gateLead" size="15">Artichoke のすべてのサービスで使える、あなたのアカウントです。ログインするか、新しいアカウントを作成してください。</text>
+      <row id="gateActions" spacing="10">
+        <button id="gateLogin" variant="filled" size="m" on-click="login">ログイン</button>
+        <button id="gateRegister" variant="outlined" size="m" on-click="register">新規作成</button>
+      </row>
+      <text id="gateStatus" bind="gateStatus" size="13"></text>
+      <row id="gateTrust" spacing="6">
+        <icon name="lock" size="16"/>
+        <text id="gateTrustText" size="12">パスワードは暗号化して保存され、復号キーはこの端末にだけ保存されます。</text>
+      </row>
+    </column>
+
+    <!-- ============================================================
+         ログイン後：左サイドバー＋右コンテンツ（ホーム / セキュリティ / データとプライバシー）
+         ============================================================ -->
+    <row id="shell" spacing="0">
+      <column id="sideNav" spacing="2">
+        <text id="sideTitle" size="22">アカウント</text>
+        <button id="navHome" variant="text" size="s" icon="home" on-click="goHome">ホーム</button>
+        <button id="navSecurity" variant="text" size="s" icon="protect" on-click="goSecurity">セキュリティ</button>
+        <button id="navPrivacy" variant="text" size="s" icon="data" on-click="goPrivacy">データとプライバシー</button>
+      </column>
+
+      <column id="mainCol" spacing="0">
+
+        <!-- ホーム -->
+        <column id="viewHome" spacing="28">
+          <row id="helloRow" spacing="16">
+            <column id="avatar" spacing="0">
+              <text id="avatarInitial" bind="avatarInitial" size="24">A</text>
+            </column>
+            <column id="helloText" spacing="0">
+              <text id="greeting" bind="greeting" size="26">こんにちは</text>
+              <text id="helloSub" size="13">Artichoke Account</text>
+            </column>
+          </row>
+
+          <text id="homeLead" size="15">ここでは、ログインの安全性と保存しているデータを確認・管理できます。下のカードから目的の項目を選んでください。</text>
+
+          <grid id="homeCards" columns="2" spacing="16">
+            <card id="cardSecurity" spacing="0">
+              <row id="cardSecurityIcon" spacing="0">
+                <icon name="protect" size="28"/>
+              </row>
+              <text id="cardSecurityTitle" size="18">セキュリティ</text>
+              <text id="cardSecurityText" size="14">パスワードやパスキーなど、ログイン方法の確認と管理ができます。</text>
+              <button id="homeGoSecurity" variant="text" size="s" icon-end="continue" on-click="goSecurity">セキュリティを管理</button>
+            </card>
+            <card id="cardPrivacy" spacing="0">
+              <row id="cardPrivacyIcon" spacing="0">
+                <icon name="data" size="28"/>
+              </row>
+              <text id="cardPrivacyTitle" size="18">データとプライバシー</text>
+              <text id="cardPrivacyText" size="14">0F8 データの引き継ぎや、プライバシーに関する情報を確認できます。</text>
+              <button id="homeGoPrivacy" variant="text" size="s" icon-end="continue" on-click="goPrivacy">データとプライバシーを確認</button>
+            </card>
+          </grid>
+        </column>
+
+        <!-- セキュリティ -->
+        <column id="viewSecurity" spacing="24">
+          <column id="securityHead" spacing="6">
+            <text id="secTitle" size="28">セキュリティ</text>
+            <text id="secLead" size="14">パスワードやパスキーなど、ログインの安全を確認・管理できます。</text>
+          </column>
+
+          <card id="loginCard" spacing="10">
+            <row id="loginCardHead" spacing="10">
+              <icon name="lock" size="24"/>
+              <text id="loginCardTitle" size="18">ログイン方法</text>
+            </row>
+            <text id="loginMethodLabel" bind="loginMethodLabel" size="16">ログイン方法: —</text>
+            <text id="loginCardText" size="13">このアカウントには、パスワードまたはパスキーでログインできます。</text>
+          </card>
+
+          <card id="passkeyCard" spacing="10">
+            <row id="passkeyCardHead" spacing="10">
+              <icon name="key" size="24"/>
+              <text id="passkeyCardTitle" size="18">パスキー</text>
+            </row>
+            <text id="passkeyCardText" size="13">パスキーを使うと、指紋・顔認証・画面ロックで、パスワードを入力せずにログインできます。</text>
+            <text id="passkeyEmpty" size="14">登録されているパスキーはありません。</text>
+            <list id="passkeyList">
+              <list-item id="pkPlaceholder" icon="key">パスキー</list-item>
+            </list>
+            <text id="passkeyLabelTitle" size="13">パスキーの名前（任意）</text>
+            <input id="passkeyLabel" bind="passkeyLabel" placeholder="例: iPhone"/>
+            <button id="passkeyAdd" variant="filled" size="m" icon="add" on-click="addPasskey">パスキーを登録</button>
+            <text id="passkeyStatus" bind="passkeyStatus" size="13"></text>
+          </card>
+
+          <card id="logoutCard" spacing="10">
+            <row id="logoutCardHead" spacing="10">
+              <icon name="logout" size="24"/>
+              <text id="logoutCardTitle" size="18">ログアウト</text>
+            </row>
+            <text id="logoutCardText" size="13">この端末をログアウトします。すべての Artichoke サービスで、この端末のログインが無効になります。</text>
+            <button id="logoutBtn" variant="outlined" size="m" on-click="logout">ログアウト</button>
+            <text id="securityStatus" bind="securityStatus" size="13"></text>
+          </card>
+        </column>
+
+        <!-- データとプライバシー -->
+        <column id="viewPrivacy" spacing="24">
+          <column id="privacyHead" spacing="6">
+            <text id="privacyTitle" size="28">データとプライバシー</text>
+            <text id="privacyLead" size="14">保存しているデータと、その扱いについて確認できます。</text>
+          </column>
+
+          <card id="migrateCard" spacing="10">
+            <row id="migrateCardHead" spacing="10">
+              <icon name="history" size="24"/>
+              <text id="migrateCardTitle" size="18">0F8 データの引き継ぎ</text>
+            </row>
+            <text id="migrateCardText" size="13">以前の 0F8 アカウントに保存していたデータを、この Artichoke アカウントへ引き継ぎます。</text>
+            <text id="migrateCardNote" size="13">引き継ぎには、0F8 アカウントのパスワードが必要です。元のデータはそのまま残るので、引き継ぎ後もこれまでどおり使えます。</text>
+            <text id="migratePasswordTitle" size="13">0F8 アカウントのパスワード</text>
+            <input id="migratePassword" bind="migratePassword" placeholder="パスワードを入力"/>
+            <button id="migrateBtn" variant="filled" size="m" on-click="migrate">引き継ぎを開始</button>
+            <text id="migrateHint" size="12">パスワードは引き継ぎの確認にのみ使われ、保存されません。</text>
+            <text id="migrateStatus" bind="migrateStatus" size="13"></text>
+          </card>
+
+          <card id="policyCard" spacing="10">
+            <row id="policyCardHead" spacing="10">
+              <icon name="file" size="24"/>
+              <text id="policyCardTitle" size="18">プライバシーと利用規約</text>
+            </row>
+            <text id="policyCardText" size="13">Artichoke Account の利用規約と、個人情報の取り扱いについて確認できます。</text>
+            <button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">利用規約・個人情報処理政策を見る</button>
+          </card>
+        </column>
+
+      </column>
+    </row>
+  </column>
+
+  <!-- スマートフォン：下部のコンパクトナビ（デスクトップでは非表示） -->
+  <bottom-nav id="mobileNav" bind="navSection">
+    <bottom-nav-item id="mobileHome" value="home" label="ホーム" icon="home" on-click="goHome"/>
+    <bottom-nav-item id="mobileSecurity" value="security" label="セキュリティ" icon="protect" on-click="goSecurity"/>
+    <bottom-nav-item id="mobilePrivacy" value="privacy" label="データ" icon="data" on-click="goPrivacy"/>
+  </bottom-nav>
+</window>

@@ -519,3 +519,64 @@ test("SDK: register() creates an account via /v1/auth/register, saves credential
   win.dispatch({ origin: "https://artichoke.example", source: popup2, data: { source: "artichoke-login", type: "artichoke-login-cancelled", nonce: new URL(popup2.url).searchParams.get("nonce") } });
   await pending2;
 });
+
+test("SDK: common client (seriesId null) omits the series everywhere and uses its own storage key", async () => {
+  const requests = [];
+  const client = new ArtichokeClient({
+    baseUrl: "https://artichoke.example",
+    seriesId: null,
+    storage: memoryStorage(),
+    now: () => w.clock.now,
+    fetchImpl: makeFetch(requests),
+  });
+  assert.equal(client.seriesId, null);
+  assert.equal(client.storageKey, "artichoke.v1.common.credentials");
+
+  // password login without series_id → Worker auto-detects the owning series
+  const login = await client.login({ id: "alice", mode: "password", password: "password123" });
+  assert.equal(login.series_id, "sentaro");
+  assert.equal(requests.at(-1).path, "/v1/auth/login");
+  assert.equal(Object.prototype.hasOwnProperty.call(requests.at(-1).body, "series_id"), false, "series_id must be omitted");
+  assert.equal(client.isLoggedIn(), true);
+  assert.equal(client.loadCredentials().series_id, "sentaro");
+  assert.ok(client.loadCredentials().token_id);
+
+  // data request goes through the detected series
+  const list = await client.request({ method: "GET", path: "/v1/storage/list" });
+  assert.equal(list.ok, true, JSON.stringify(list));
+
+  // register without series_id → primary series
+  const c2 = new ArtichokeClient({ baseUrl: "https://artichoke.example", seriesId: "", storage: memoryStorage(), now: () => w.clock.now, fetchImpl: makeFetch(requests) });
+  assert.equal(c2.storageKey, "artichoke.v1.common.credentials");
+  const reg = await c2.register({ id: "sdkcommon", password: "commonpass1" });
+  assert.equal(reg.series_id, "sentaro");
+  assert.equal(Object.prototype.hasOwnProperty.call(requests.at(-1).body, "series_id"), false, "register must omit series_id");
+
+  // loginWithUI: no series parameter in the login screen URL; credentials saved with the detected series
+  const win = {
+    listeners: {},
+    document: {},
+    addEventListener(type, fn) { (win.listeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { win.listeners[type] = (win.listeners[type] || []).filter((f) => f !== fn); },
+    popups: [],
+    open(url) { const p = { url, closed: false, close() { this.closed = true; } }; win.popups.push(p); return p; },
+    dispatch(event) { for (const fn of [...(win.listeners.message || [])]) fn(event); },
+  };
+  const c3 = new ArtichokeClient({ baseUrl: "https://artichoke.example", seriesId: null, storage: memoryStorage(), now: () => w.clock.now, fetchImpl: makeFetch(requests), windowRef: win });
+  const pending = c3.loginWithUI({ mode: "popup", loginMode: "password" });
+  await new Promise((r) => setTimeout(r, 5));
+  const url = new URL(win.popups.at(-1).url);
+  assert.equal(url.searchParams.get("series"), null, "the common login screen URL carries no series");
+  assert.equal(url.searchParams.get("mode"), "password");
+  win.dispatch({
+    origin: "https://artichoke.example",
+    source: win.popups.at(-1),
+    data: {
+      source: "artichoke-login", type: "artichoke-login-success", nonce: url.searchParams.get("nonce"),
+      credentials: { id: "alice", series_id: "sentaro", token_id: "tok_common_ui", decrypt_key: "k".repeat(43), issued_at: w.clock.now, expires_at: w.clock.now + DAY, renew_after: w.clock.now + HOUR, login_mode: "password" },
+    },
+  });
+  const out = await pending;
+  assert.equal(out.ok, true);
+  assert.equal(c3.loadCredentials().series_id, "sentaro");
+});

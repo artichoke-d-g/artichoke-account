@@ -98,7 +98,10 @@ export class ArtichokeClient {
       || (typeof window !== "undefined" && window && window.location && window.location.origin)
       || this.origin,
     ).replace(/\/+$/, "");
-    this.seriesId = seriesId;
+    // seriesId: a series app (e.g. Sentaro) names its series. `null` / "" is the common
+    // Artichoke client: no series is chosen or sent, and the Worker finds the account's
+    // series automatically across every enabled series.
+    this.seriesId = (seriesId === null || seriesId === undefined || seriesId === "") ? null : String(seriesId);
     this.storage = storage || defaultStorage();
     this.fetchImpl = fetchImpl || ((...args) => fetch(...args));
     this.now = now;
@@ -109,7 +112,7 @@ export class ArtichokeClient {
     // Login UI is hosted by the Artichoke Worker itself (/login, same origin as the API).
     this.loginUiUrl = String(loginUiUrl || `${this.baseUrl}/login`);
     this.loginTimeoutMs = loginTimeoutMs;
-    this.storageKey = `artichoke.v1.${seriesId}.credentials`;
+    this.storageKey = `artichoke.v1.${this.seriesId ?? "common"}.credentials`;
   }
 
   // ---- device-local credential management -----------------------------------
@@ -173,7 +176,7 @@ export class ArtichokeClient {
 
   async _getAssertion(id) {
     if (!this.webAuthn || !this.webAuthn.get) throw new ArtichokeError("webauthn_unavailable", "Passkeys are not available in this browser.");
-    const opt = await this._post("/v1/auth/passkey/options", { series_id: this.seriesId, id });
+    const opt = await this._post("/v1/auth/passkey/options", { ...(this.seriesId ? { series_id: this.seriesId } : {}), id });
     const pk = opt.options;
     const publicKey = {
       ...pk,
@@ -196,7 +199,7 @@ export class ArtichokeClient {
     if (!id) throw new ArtichokeError("invalid_id", "ID is required.");
     let assertion = passkey || null;
     if ((mode === "passkey" || mode === "both") && !assertion) assertion = await this._getAssertion(id);
-    const body = { series_id: this.seriesId, id, mode };
+    const body = { ...(this.seriesId ? { series_id: this.seriesId } : {}), id, mode };
     if (password !== undefined) body.password = password;
     if (assertion) body.passkey = assertion;
     const res = await this._post("/v1/auth/login", body);
@@ -211,7 +214,7 @@ export class ArtichokeClient {
     if (typeof password !== "string" || Array.from(password).length < 8 || Array.from(password).length > 128) {
       throw new ArtichokeError("invalid_password", "Password must be 8-128 characters.");
     }
-    const body = { series_id: seriesId, id, password };
+    const body = { ...(seriesId ? { series_id: seriesId } : {}), id, password };
     if (name) body.name = name;
     const res = await this._post("/v1/auth/register", body);
     this.saveCredentials(credentialsFromResponse(res));
@@ -260,7 +263,9 @@ export class ArtichokeClient {
   _presentLoginUI(nonce, presentation, seriesId, loginMode, timeoutMs, tab = "login") {
     const win = this.windowRef;
     if (!win || !win.document) return Promise.reject(new ArtichokeError("window_unavailable", "Login UI needs a browser window."));
-    const query = `origin=${encodeURIComponent(this.requesterOrigin)}&nonce=${encodeURIComponent(nonce)}&series=${encodeURIComponent(seriesId)}&mode=${encodeURIComponent(loginMode)}${tab === "register" ? "&tab=register" : ""}`;
+    // The series is never picked on the login screen: a series app passes it silently in the URL,
+    // the common Artichoke client leaves it out so the Worker auto-detects the series.
+    const query = `origin=${encodeURIComponent(this.requesterOrigin)}&nonce=${encodeURIComponent(nonce)}${seriesId ? `&series=${encodeURIComponent(seriesId)}` : ""}&mode=${encodeURIComponent(loginMode)}${tab === "register" ? "&tab=register" : ""}`;
     const url = `${this.loginUiUrl}?${query}`;
     let popup = null;
     let iframe = null;
@@ -346,7 +351,7 @@ export class ArtichokeClient {
     }
     const stored = {
       id: credentials.id,
-      series_id: credentials.series_id || seriesId,
+      series_id: credentials.series_id || seriesId || null,
       token_id: credentials.token_id,
       decrypt_key: credentials.decrypt_key,
       issued_at: credentials.issued_at,

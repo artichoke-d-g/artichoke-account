@@ -12,8 +12,12 @@ Google Doc「Artichoke Account 設計及び思想」に基づく、**Artichoke A
 artichoke-account/
 ├── README.md                              ← このファイル
 ├── package.json                           ← npm test / build スクリプト
-├── index.html / dashboard.css / dashboard.js / logo.svg
-│                                          ← アカウント管理画面（GitHub Pages: https://artichoke-d-g.github.io/artichoke-account/）
+├── index.html / page.css / host.js / logo.svg
+│                                          ← 一般向けアカウント管理画面（GitHub Pages: https://artichoke-d-g.github.io/artichoke-account/）。
+│                                            mosaicboard v5（共有エンジン: https://search3958.github.io/frameworks/mosaicboard/v5/）で描画
+├── app/                                   ← 管理画面の mosaicboard アプリ（manifest.json / main.ui / logic.wren）
+├── developer.html / developer.css / developer.js
+│                                          ← 詳細・開発者向けコンソール（token_id・同期状態・復号キー・新ストレージ・移行結果）
 ├── artichoke-worker/                      ← 中央システム（Cloudflare Worker）
 │   ├── wrangler.toml                      ← デプロイ設定（account_id / database_id はプレースホルダー）
 │   ├── schema.sql                         ← D1 スキーマ（series, tokens, passkeys, recovery_flags, …）
@@ -62,7 +66,7 @@ cd artichoke-account
 node --test tests/*.test.mjs   # Node 22.14+（node:sqlite / global fetch / Web Crypto を使用）
 ```
 
-> **公開リポジトリでの注意**: `sentaro-existing/` と `sentaro-0f8-extension/dist/` は `.gitignore` で公開対象外にしています（現行本番 Worker の全文を含むため）。テストハーネス（`tests/helpers/harness.mjs`・`d1.mjs`）はこの 2 つを読み込むので、全 26 テストの実行にはローカルに `sentaro-existing/`（`worker.js`・`schema.sql`）とビルド済み `sentaro-0f8-extension/dist/worker.patched.mjs` が必要です。
+> **公開リポジトリでの注意**: `sentaro-existing/` と `sentaro-0f8-extension/dist/` は `.gitignore` で公開対象外にしています（現行本番 Worker の全文を含むため）。テストハーネス（`tests/helpers/harness.mjs`・`d1.mjs`）はこの 2 つを読み込むので、全 28 テストの実行にはローカルに `sentaro-existing/`（`worker.js`・`schema.sql`）とビルド済み `sentaro-0f8-extension/dist/worker.patched.mjs` が必要です。
 
 テストは実際の Worker コード（中央 `src/index.js`、ビルド済み `dist/worker.patched.mjs`、SDK）をインメモリで実行し、D1 は `node:sqlite` 互換シム、系列間通信は HMAC 署名を検証するモック系列サーバー（Node の global fetch を差し替え）で行います。
 
@@ -80,7 +84,8 @@ node --test tests/*.test.mjs   # Node 22.14+（node:sqlite / global fetch / Web 
 | ログアウト ステップ 0〜4・期限切れはクライアント完結 | `handleLogout`, `auth logout` SDK, `pages.js` | `artichoke-login.test.mjs` 「logout steps 0-4…」「logout UI page…」、`sdk.test.mjs` 「logout via iframe UI…」 |
 | 系列間同期 最大3回リトライ → 失敗時フォールバック通知（所有系列のみ）→ 管理復帰フラグ → 次回要求で再発行指示 | `syncToSeries`（retries=3）, `findRelevantRecoveryFlags`, `handleReissue`, `/v1/admin/recovery` | `artichoke-tokens.test.mjs` テスト2・3（series-c 503 で試行数 4、`degraded/partial/failed_series/limited_to_series`、所有系列では利用可・失敗系列指定は 409、フラグ後 `token_reissue_required`、復旧後の再発行で全系列同期・フラグ解除） |
 | Sentaro 新テーブル追加・既存無破壊・移行時全復号返却・新保存体系（パス平文・値のみ内部鍵 AES-256-GCM） | `sentaro-0f8-extension/artichoke-extension.js`, `schema_artichoke.sql`, `build-patched-worker.mjs` | `sentaro.test.mjs`（HMAC 検証、pending/revoked/expired、DB の path 平文・値暗号文・AAD によるパス差し替え検知、`/v1/migrate` で既存 0F8 暗号化ドメインを全復号返却＋新ストレージへ複製、`accounts.data` がバイト一致で不変、既存 `/v1/data` も従来通り復号可能） |
-| Worker 配信のログイン HTML ホスト（`/login` `/ui/login`・CSP・パスワード/パスキーの 2 択切替・系列 Sentaro・`ログイン`/`新規作成` 2 タブ） | `artichoke-worker/src/pages.js` (`LOGIN_HTML`/`LOGIN_JS`), `src/index.js` ルーティング | `artichoke-login.test.mjs` 「login HTML host page…」（200/CSP `connect-src 'self'`/`frame-ancestors`/ブランド色 `#00BBBB`・`#141C24`/2モード・`both` 不存在/系列 Sentaro/新規作成フォーム・`:user-invalid`/インラインスクリプト・ハンドラなし/postMessage targetOrigin+nonce/HTML 属性エスケープ） |
+| Worker 配信のログイン HTML ホスト（`/login` `/ui/login`・CSP・パスワード/パスキーの 2 択切替・**系列選択なし**・`ログイン`/`新規作成` 2 タブ） | `artichoke-worker/src/pages.js` (`LOGIN_HTML`/`LOGIN_JS`), `src/index.js` ルーティング | `artichoke-login.test.mjs` 「login HTML host page…」（200/CSP `connect-src 'self'`/`frame-ancestors`/ブランド色 `#00BBBB`・`#141C24`/2モード・`both` 不存在/`<select>`・系列ラベル・Sentaro 表記なし/新規作成フォーム・`:user-invalid`/インラインスクリプト・ハンドラなし/postMessage targetOrigin+nonce/HTML 属性エスケープ） |
+| 系列の自動判定（`series_id` 省略時）: ログイン・パスキー options・新規登録 | `handleLogin`（有効な全系列へ順に verify、passkey はパスケイの系列）/ `handlePasskeyAuthOptions` / `handleRegister`（`DEFAULT_SERIES_ID` 既定 `sentaro`） | `artichoke-login.test.mjs` 「login/register/passkey without series_id…」（Sentaro・2番目のモック系列の探索、誤パスワードで全系列照会後の 401、pending→active と series_id 確定、パスキーは系列を自動取得、登録は既定系列、明示した未知系列は 400）・`sdk.test.mjs`「SDK: common client…」 |
 | SDK: Worker ホストのログイン UI（iframe/popup）・既定 URL は `${baseUrl}/login`・strict origin/source/nonce 検証・資格情報保存 | `artichoke-sdk/artichoke-client.js` (`loginWithUI`, `_presentLoginUI`, `loginUiUrl`) | `sdk.test.mjs` 「login via Worker-hosted login UI…」（iframe/popup/cancel/偽 origin・nonce・source 無視/保存後にデータ要求成功） |
 | SDK: 復号キー端末管理・24h 更新（同一 `renewal_request_id` 再送）・`request_id` 付きデータアクセス・復帰自動化・postMessage origin/nonce 検証 | `artichoke-sdk/artichoke-client.js` | `sdk.test.mjs` 全 6 テスト |
 | SK 系列: 本番非接触・完全 API 契約仕様・Firebase 維持＋シャドウアカウント参照実装 | `docs/SK_SERIES_SPEC.md`, `sk-reference/` | 構文チェック（node --check）実施。SK 側実環境への接続は未実施（仕様書の手順を参照） |
@@ -159,6 +164,10 @@ await client.register({ id: "alice", password: "…" });
 //   mode は表示方法（"iframe" | "popup"）、loginMode が認証方式（password | passkey の 2 択）。
 //   tab で最初に開くタブ（"login" | "register"）を指定できる（両タブとも画面内で切替可能）。
 //   画面は Worker と同一オリジンで fetch し、token_id + decrypt_key だけを nonce 付き postMessage で返す。
+// 系列を指定しない共通クライアント: new ArtichokeClient({ baseUrl, seriesId: null })
+//   → ログイン画面に系列は出ず、URL にも series を付けない。series_id を省略して API へ送り、
+//     Worker が有効な全系列から該当アカウントの系列を自動判定する（新規登録は既定系列 DEFAULT_SERIES_ID、
+//     未設定なら sentaro）。系列アプリ（Sentaro など）は従来どおり seriesId: "sentaro" を渡す。
 await client.loginWithUI({ mode: "iframe", loginMode: "password" });
 // await client.loginWithUI({ mode: "popup", loginMode: "passkey" }); // パスキーは popup 推奨
 // await client.loginWithUI({ mode: "popup", tab: "register" }); // 新規作成タブから開始
@@ -188,11 +197,16 @@ await client.logout({ mode: "iframe" });
 
 ## アカウント管理画面（GitHub Pages）
 
-`https://artichoke-d-g.github.io/artichoke-account/` はこのリポジトリのルート（`index.html` / `dashboard.css` / `dashboard.js` / `logo.svg`、SDK は `./artichoke-sdk/artichoke-client.js`）を GitHub Pages で配信しています。
+`https://artichoke-d-g.github.io/artichoke-account/` はこのリポジトリのルートを GitHub Pages で配信しています。一般向けの画面は **mosaicboard v5**（共有エンジン `https://search3958.github.io/frameworks/mosaicboard/v5/web/app.js`）＋ Wren で描き、`host.js` が Artichoke SDK とつなぎます（系列を指定しない共通クライアント `seriesId: null`。以前の `artichoke.v1.sentaro.credentials` のログイン状態は引き継ぎ）。
 
-- **未ログイン時**: 上部のシンプルなヘッダー、中央に Artichoke ロゴ・`Artichoke Account`・説明・`ログイン` / `新規作成` ボタン。ボタンは Worker ホストの `/login` をポップアップで開きます（ポップアップ内の 2 タブでログインと新規作成の両方が可能）。
-- **ログイン後**: アカウント ID・系列・`token_id`・同期状態・有効期限 / 24h 更新予定・端末専用復号キー（先頭 4 文字のみ表示）。パスキーの一覧・新規登録（このページのオリジンが `RP_ID=artichoke-d-g.github.io` と一致するため実動作します）、0F8 データ移行（`POST /v1/migrate`）、新ストレージ `artichoke_storage` の put / get / list、ログアウト（Worker `/logout.html` の確認画面）を備えています。
-- 資格情報（`token_id` と端末専用の復号キー）は、このオリジンのブラウザにのみ保存されます。
+- **未ログイン時**: 上部のシンプルなヘッダー（Artichoke ロゴ + `Artichoke Account`）＋中央にロゴ・`Artichoke Account`・短い説明・`ログイン` / `新規作成` ボタン（Worker ホストの `/login` をポップアップで開く。URL に `series` は付けず自動判定）。
+- **ログイン後（左サイドバー＋右コンテンツ、スマホは下部ナビ）**:
+  - **ホーム**: アバター・`こんにちは、{ID} さん`・案内・Google アカウント風の 2 列カード（`セキュリティ` / `データとプライバシー` への導線）。
+  - **セキュリティ**: `ログイン方法: パスワード / パスキー`、パスキーの一覧・新規登録（このページのオリジンが `RP_ID=artichoke-d-g.github.io` と一致するため実動作）、ログアウト。
+  - **データとプライバシー**: `0F8 データの引き継ぎ`（パスワード入力で移行）、利用規約・個人情報処理政策へのリンク。
+- 一般向けの画面には `token_id`・`decrypt_key`・更新時刻・同期状態・内部エラーコードなどの詳細を表示しません（ブリッジも利用者向けメッセージだけを返す）。DOM は mosaicboard の検証済みコンポーネント（Wren の `UI.set` / `DOM.setContent`）だけで更新します。
+- 下部フッターの小さな `詳細・開発者向け` リンクから **`developer.html`** へ。こちらには従来の詳細コンソール（`token_id`、同期状態、有効期限・24h 更新予定、端末専用復号キー先頭 4 文字、`artichoke_storage` の PUT/GET/LIST、移行結果の詳細）をそのまま置いています。
+- 資格情報（`token_id` と端末専用の復号キー）は、このオリジンのブラウザにのみ保存されます（共通クライアントの保存キーは `artichoke.v1.common.credentials`）。
 
 ## 今後の拡張候補（パスワード変更など）
 
