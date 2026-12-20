@@ -210,6 +210,22 @@ async function bridgeGet(url) {
 
 // ---------- mosaicboard boot ----------
 
+// 端末に残っている資格情報は、別のオリジン（例: Sentaro 側のログアウト）で失効している
+// ことがある。読み取り専用 API で 1 回だけ確認し、認証エラーなら消してログアウト表示に戻す。
+// 通信できないだけのときは端末のログインを保つ。
+async function verifyLocalSession() {
+  try {
+    await client.listPasskeys();
+    return true;
+  } catch (err) {
+    if (isAuthFailure(err)) {
+      client.clearCredentials();
+      return false;
+    }
+    return true;
+  }
+}
+
 let started = false;
 
 function onReady(event) {
@@ -234,16 +250,29 @@ function onReady(event) {
     } catch { /* the app still starts in its logged-out state */ }
   };
   const reveal = () => requestAnimationFrame(() => document.documentElement.setAttribute("data-mb-ready", "1"));
+  let revealed = false;
+  const revealOnce = () => { if (!revealed) { revealed = true; reveal(); } };
 
-  apply();
   if (client.isLoggedIn()) {
-    reveal();
+    const timer = setTimeout(() => { apply(); revealOnce(); }, 1500);
+    verifyLocalSession().then(async (ok) => {
+      clearTimeout(timer);
+      if (!ok) {
+        // 失効していた → 中央 SSO がまだ生きていればサイレントに取り直す
+        const sso = await client.trySilentSSO().catch(() => null);
+        apply();
+        if (sso && sso.ok) apply();
+        revealOnce();
+        return;
+      }
+      apply();
+      revealOnce();
+    }).catch(() => { clearTimeout(timer); apply(); revealOnce(); });
     return;
   }
   // No local credentials yet: a valid central SSO session signs in without any input. The page is
   // revealed after the attempt (or after a short wait) so the login gate does not flash.
-  let revealed = false;
-  const revealOnce = () => { if (!revealed) { revealed = true; reveal(); } };
+  apply();
   const timer = setTimeout(revealOnce, 2500);
   client.trySilentSSO().then((res) => {
     clearTimeout(timer);
