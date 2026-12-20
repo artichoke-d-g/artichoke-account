@@ -31,6 +31,8 @@
   var registerStatusEl = document.getElementById("register-status");
   var registerSubmitBtn = document.getElementById("register-submit");
   var registerCancelBtn = document.getElementById("register-cancel");
+  var loginConsentInput = document.getElementById("login-consent");
+  var registerConsentInput = document.getElementById("register-consent");
   var mode = "password";
   var busy = false;
 
@@ -278,6 +280,8 @@
     registerIdInput.disabled = next;
     registerPasswordInput.disabled = next;
     registerConfirmInput.disabled = next;
+    if (loginConsentInput) loginConsentInput.disabled = next;
+    if (registerConsentInput) registerConsentInput.disabled = next;
     for (var i = 0; i < modeButtons.length; i++) modeButtons[i].disabled = next;
     for (var j = 0; j < tabButtons.length; j++) tabButtons[j].disabled = next;
   }
@@ -328,13 +332,19 @@
       passwordInput.focus();
       return;
     }
+    // Explicit consent to the privacy policy and the terms of service (recorded in D1 by the API).
+    if (!loginConsentInput || !loginConsentInput.checked) {
+      setStatus(statusEl, "Artichoke プライバシーポリシーと利用規約への同意が必要です。", "error");
+      if (loginConsentInput) loginConsentInput.focus();
+      return;
+    }
     setStatus(statusEl, "確認しています…", "");
     setBusy(true);
     var assertionPromise = mode === "passkey"
       ? getAssertion(id)
       : Promise.resolve(null);
     assertionPromise.then(function (assertion) {
-      var body = withSeries({ id: id, mode: mode });
+      var body = withSeries({ id: id, mode: mode, consent: true });
       if (mode === "password") body.password = password;
       if (assertion) body.passkey = assertion;
       return postJson("/v1/auth/login", body);
@@ -370,9 +380,15 @@
     if (Array.from(password).length < 8) { setStatus(registerStatusEl, "パスワードは 8 文字以上で入力してください。", "error"); registerPasswordInput.focus(); return; }
     if (Array.from(password).length > 128) { setStatus(registerStatusEl, "パスワードは 128 文字以内で入力してください。", "error"); registerPasswordInput.focus(); return; }
     if (password !== confirm) { setStatus(registerStatusEl, "パスワードが一致しません。", "error"); registerConfirmInput.focus(); return; }
+    // Registration always requires the explicit consent check.
+    if (!registerConsentInput || !registerConsentInput.checked) {
+      setStatus(registerStatusEl, "Artichoke プライバシーポリシーと利用規約への同意が必要です。", "error");
+      if (registerConsentInput) registerConsentInput.focus();
+      return;
+    }
     setStatus(registerStatusEl, "作成しています…", "");
     setBusy(true);
-    postJson("/v1/auth/register", withSeries({ id: id, password: password })).then(function (res) {
+    postJson("/v1/auth/register", withSeries({ id: id, password: password, consent: true })).then(function (res) {
       registerPasswordInput.value = "";
       registerConfirmInput.value = "";
       var creds = credentialsFromResponse(res);

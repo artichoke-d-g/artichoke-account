@@ -145,6 +145,17 @@ SK のようにログインの表側を自系列（Firebase）で持つ系列が
   - `GET /v1/sso/session` の応答に `form_bootstrap: true` を入れています（系列のページが「フォーム版が対応済みか」を確かめるための目印）。
   - 失敗時は通常の API と同じ JSON エラー（`403 origin_not_allowed` / `400 invalid_return_to` / `415 form_required` / `401 invalid_grant` 等）を返します。
 
+### E. プライバシーポリシーと同意の記録
+
+- **Artichoke プライバシーポリシー**: `GET /privacy`（Worker 配信、唯一の URL `https://artichoke-account.artichoke-dg.workers.dev/privacy`）。`pages.js` の `PRIVACY_HTML`。スクリプトなしの静的 HTML（CSP `default-src 'none'; style-src 'unsafe-inline'; connect-src 'none'`）。管理画面の「プライバシーと利用規約」カード・管理画面フッター・`/login` の同意チェック欄から同じ URL にリンクします。
+- **同意の記録（中央 D1 `consents`、1 アカウント 1 行）**: `user_id` / `series_id` / `policy_version` / `terms_agreed_at` / `privacy_agreed_at` / `source` / `created_at` / `updated_at`。`policy_version`（`index.js` の `POLICY_VERSION`）が現在の版と一致し、両方の日時があるときだけ「同意済み」とみなします（古い版・未記録は未同意）。
+  - 記録経路: ログイン成功（`source: login`）・新規登録（`register`）・系列 bootstrap=SK の「接続する」（`series-connect`）・管理画面の同意ボタン `POST /v1/account/consent { agree: true }`（`admin`）。
+  - ログイン画面 `/login` はログイン・新規作成の両フォームに同意チェック（未チェックでは送信しない）とプライバシーポリシーへのリンクを置きます。
+  - `GET /v1/sso/session` と認証済み API（`/v1/passkeys/list`・`/v1/account/info`・`/v1/account/consent`）は `consent: { agreed, policy_version, terms_agreed_at, privacy_agreed_at, agreed_at, current_policy_version }` を返します。
+  - **未同意のアカウントは SSO でも連携同意済みとして扱わない**: `POST /v1/sso/issue`・`POST /v1/sso/exchange` は `403 consent_required`、`GET /v1/sso/check` はハンドオフコードを発行せず `#artichoke_sso_none=1&artichoke_sso_consent_required=1&state=...` へ 302 します。
+  - Sentaro 側 `frameworks/client-service.js` は `/v1/sso/session` の `consent.agreed` を確認し、未同意ならサイレント SSO・`/v1/sso/check` 往復・自動連携（紐付け・自動移行）・自動リカバリを行いません（`sso_skipped_consent_required` / `silent_sso_skipped_consent_required` / `auto_link_skipped_consent_required` / `artichoke_recover_skipped_consent_required` をログ）。端末の Artichoke 資格情報がある場合は `POST /v1/account/consent`（読み取り）で同意を確認します。
+  - アカウント削除（`POST /v1/account/delete`）で `consents` 行も削除します。
+
 ### B. Sentaro 既存 Worker への後方互換拡張
 
 1. 追加スキーマ適用（**追加テーブルのみ**。既存 `accounts` / `login_rate_limit` は変更しない）:

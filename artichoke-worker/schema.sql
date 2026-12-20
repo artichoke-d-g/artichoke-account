@@ -158,6 +158,22 @@ CREATE TABLE IF NOT EXISTS sso_handoff_codes (
 );
 CREATE INDEX IF NOT EXISTS idx_sso_handoff_session ON sso_handoff_codes(sso_session_id);
 
+-- Terms of service (each series) + privacy policy (Artichoke) consent: one current record per central
+-- account. policy_version is the consent revision the user agreed to (e.g. "2026-12-21"); a record
+-- with another version is treated as not agreed until it is recorded again. terms_agreed_at and
+-- privacy_agreed_at are epoch milliseconds. series_id is the account's owning series.
+-- source: login | register | admin | series-connect. Deleted together with the account.
+CREATE TABLE IF NOT EXISTS consents (
+  user_id TEXT PRIMARY KEY NOT NULL,
+  series_id TEXT,
+  policy_version TEXT NOT NULL,
+  terms_agreed_at INTEGER,
+  privacy_agreed_at INTEGER,
+  source TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 -- Single-use nonces for POST /v1/sso/bootstrap series grants (SK adapter → central SSO cookie).
 -- The grant itself is never stored; only its nonce is consumed once (PRIMARY KEY) and swept after
 -- expiry. used_at is the moment the grant was redeemed. expires_at is epoch milliseconds.

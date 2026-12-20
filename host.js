@@ -16,6 +16,8 @@
 import { ArtichokeClient } from "./artichoke-sdk/artichoke-client.js";
 
 const WORKER_BASE_URL = "https://artichoke-account.artichoke-dg.workers.dev";
+// Artichoke 名義のプライバシーポリシー（Worker が配信する唯一の URL）。管理画面・フッター・ログイン画面で共通。
+const PRIVACY_POLICY_URL = `${WORKER_BASE_URL}/privacy`;
 const ENGINE_URL = "https://search3958.github.io/frameworks/mosaicboard/v5/web/app.js";
 const APP_MANIFEST = "./app/manifest.json";
 
@@ -233,12 +235,40 @@ function accountInfoLines(account, usage, seriesIdRaw) {
 
 const SERVICE_UNAVAILABLE_MESSAGE = "ただいまサービスに接続できません。時間をおいてもう一度お試しください。";
 
+// 利用規約・プライバシーポリシーへの同意状況（/v1/account/info の consent）。
+// 同意済みなら日時、未同意なら同意を求める文言を 1 行で返す（Wren が表示とボタンの出し分けに使う）。
+function consentLines(consent) {
+  const agreed = !!(consent && consent.agreed === true);
+  const at = agreed ? Number(consent.agreed_at || consent.privacy_agreed_at || consent.terms_agreed_at) : NaN;
+  const when = Number.isFinite(at) && at > 0 ? formatDateTime(at) : "—";
+  return [
+    line("consentAgreed", agreed ? "1" : "0"),
+    line("consentPolicyVersion", (consent && (agreed ? consent.policy_version : consent.current_policy_version)) || ""),
+    line("consentText", agreed ? `同意済み（${when}）` : "利用規約とプライバシーポリシーへの同意が必要です。"),
+  ];
+}
+
+async function opAgreeConsent() {
+  if (!client.isLoggedIn()) return authFailure();
+  try {
+    const res = await client.recordConsent();
+    return okLines(consentLines(res && res.consent));
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
+      return failLines(SERVICE_UNAVAILABLE_MESSAGE);
+    }
+    return failLines(GENERIC);
+  }
+}
+
 async function opAccountInfo() {
   if (!client.isLoggedIn()) return authFailure();
   try {
     const res = await client.getAccountInfo();
     const seriesId = res && typeof res.series_id === "string" ? res.series_id : "";
-    return okLines(accountInfoLines((res && res.account) || {}, res ? res.usage : null, seriesId));
+    const base = accountInfoLines((res && res.account) || {}, res ? res.usage : null, seriesId);
+    return okLines([...base, ...consentLines(res && res.consent)]);
   } catch (err) {
     if (isAuthFailure(err)) return authFailure();
     if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
@@ -626,6 +656,7 @@ async function bridgeGet(url) {
     if (op === "changepw") return await opChangePassword();
     if (op === "logoutall") return await opLogoutAll();
     if (op === "deleteacct") return await opDeleteAccount();
+    if (op === "consentagree") return await opAgreeConsent();
     if (op === "devinfo") return await opDevInfo();
     if (op === "devpasskeys") return await opDevPasskeys();
     if (op === "devrenew") return await opDevRenew();
@@ -709,9 +740,9 @@ function placeCommonFooter() {
   ensureFooterPolicyLinks(commonFooterEl);
 }
 
-// フッターに両系列の規約リンクを添える（Artichoke 名義の規約ページはまだないため、
-// 利用する系列の規約に従う旨と、Sentaro・SK それぞれの既存ページへのリンクを 1 行で置く）。
+// フッターに Artichoke のプライバシーポリシーと各サービスの規約リンクを添える。
 const POLICY_LINKS = [
+  { label: "Artichoke プライバシーポリシー", href: PRIVACY_POLICY_URL },
   { label: "Sentaro 利用規約・個人情報処理政策", href: "https://search3958.github.io/policies/" },
   { label: "SK 利用規約・プライバシーポリシー", href: "https://sk-hub.jp/policies/" },
 ];

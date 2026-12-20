@@ -37,6 +37,8 @@ class App {
     UI.set("usageSummary", "使用量を読み込んでいます…")
     UI.set("usageDetail", "")
     UI.set("usageStatus", "")
+    UI.set("consentStatus", "同意状況を確認しています…")
+    UI.hide("consentAgreeBtn")
     UI.hide("logoutAllConfirm")
     UI.hide("deleteConfirm")
   }
@@ -442,6 +444,49 @@ class App {
       UI.hide("usageProgress")
     }
     UI.set("usageStatus", "")
+    // 利用規約・プライバシーポリシーへの同意状況（同意済みなら日時、未同意ならボタンを出す）。
+    if (m["consentAgreed"] == "1") {
+      if (m["consentText"] != null) UI.set("consentStatus", m["consentText"])
+      UI.hide("consentAgreeBtn")
+    } else if (m["consentAgreed"] == "0") {
+      if (m["consentText"] != null) UI.set("consentStatus", m["consentText"])
+      UI.show("consentAgreeBtn")
+    }
+  }
+
+  // 管理画面から、利用規約とプライバシーポリシーへの同意を記録する。
+  agreeConsent() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("consentStatus", "同意を記録しています…")
+    bridgeCall("consentagree", "", "onConsentResult", "onConsentError")
+  }
+
+  onConsentError(message) {
+    _busy = false
+    if (_logged) UI.set("consentStatus", App.networkText())
+  }
+
+  onConsentResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("consentStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["consentAgreed"] == "1") {
+      if (m["consentText"] != null) UI.set("consentStatus", m["consentText"])
+      UI.hide("consentAgreeBtn")
+    } else {
+      if (m["consentText"] != null) UI.set("consentStatus", m["consentText"])
+      UI.show("consentAgreeBtn")
+    }
   }
 
   saveDisplayName() {
@@ -647,6 +692,11 @@ class App {
 
   openPoliciesSk() {
     Location.open("https://sk-hub.jp/policies/", true)
+  }
+
+  // Artichoke 名義のプライバシーポリシー（Worker が配信する唯一の URL）。
+  openPrivacy() {
+    Location.open("https://artichoke-account.artichoke-dg.workers.dev/privacy", true)
   }
 
   // ------------------------------------------------------------------

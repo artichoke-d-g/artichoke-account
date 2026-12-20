@@ -20,7 +20,7 @@ import {
   normalizeUserId, validateRequestId, isOriginAllowed, getAllowedOrigins, requireSecretValue,
 } from "./util.js";
 import { verifyRegistration, verifyAssertion, buildRegistrationOptions, buildAuthenticationOptions } from "./webauthn.js";
-import { LOGIN_HTML, LOGIN_JS, LOGOUT_HTML, LOGOUT_JS } from "./pages.js";
+import { LOGIN_HTML, LOGIN_JS, LOGOUT_HTML, LOGOUT_JS, PRIVACY_HTML } from "./pages.js";
 
 export const TOKEN_TTL_MS = 3 * 24 * 60 * 60 * 1000; // 72h max
 export const RENEW_AFTER_MS = 24 * 60 * 60 * 1000;   // reissue at 24h after issuance
@@ -74,6 +74,55 @@ const SSO_GRANT_SIGNATURE_RE = /^[A-Za-z0-9_-]{43}$/;
 const SSO_GRANT_NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 export const nowMs = () => Date.now();
+
+// Terms of service (each series) + privacy policy (Artichoke) consent.
+// A consent row stores the policy revision the account agreed to. It counts as agreed only while
+// both timestamps are present and policy_version equals the current POLICY_VERSION; otherwise the
+// account is treated as NOT consented (no single sign-on / automatic sync until it is recorded).
+// The privacy policy is served by this Worker at /privacy (single canonical URL).
+export const POLICY_VERSION = "2026-12-21";
+export const PRIVACY_POLICY_PATH = "/privacy";
+
+export function consentStatusOf(row) {
+  const agreed = !!(row && row.policy_version === POLICY_VERSION && row.terms_agreed_at && row.privacy_agreed_at);
+  const out = {
+    agreed,
+    policy_version: agreed ? row.policy_version : (row && row.policy_version ? row.policy_version : null),
+    current_policy_version: POLICY_VERSION,
+    terms_agreed_at: agreed ? Number(row.terms_agreed_at) || null : null,
+    privacy_agreed_at: agreed ? Number(row.privacy_agreed_at) || null : null,
+    agreed_at: agreed ? Math.max(Number(row.terms_agreed_at) || 0, Number(row.privacy_agreed_at) || 0) || null : null,
+    source: agreed && typeof row.source === "string" ? row.source : null,
+  };
+  return out;
+}
+
+async function getConsent(env, userId) {
+  if (typeof userId !== "string" || !userId) return null;
+  try {
+    return await env.DB.prepare("SELECT * FROM consents WHERE user_id = ? LIMIT 1").bind(userId).first();
+  } catch {
+    // Older deployments without the consents table: treat as not consented.
+    return null;
+  }
+}
+
+// Record agreement to the terms of service and the Artichoke privacy policy (current policy version).
+// One current row per account; a newer agreement replaces the previous row.
+async function recordConsent(env, { userId, seriesId = null, source = "login", now = nowMs() }) {
+  if (typeof userId !== "string" || !userId) return false;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO consents (user_id, series_id, policy_version, terms_agreed_at, privacy_agreed_at, source, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?) " +
+      "ON CONFLICT(user_id) DO UPDATE SET series_id = COALESCE(excluded.series_id, consents.series_id), policy_version = excluded.policy_version, " +
+      "terms_agreed_at = excluded.terms_agreed_at, privacy_agreed_at = excluded.privacy_agreed_at, source = excluded.source, updated_at = excluded.updated_at"
+    ).bind(userId, seriesId, POLICY_VERSION, now, now, source, now, now).run();
+    return true;
+  } catch (e) {
+    console.error("[artichoke-account] consent_record_failed", e instanceof Error ? e.message : String(e));
+    return false;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // DB helpers
@@ -650,6 +699,10 @@ async function handleLogin(request, env, opts = {}) {
   }
   const seriesId = series.series_id;
 
+  // Terms of service + privacy policy consent: a successful login (password or passkey) records
+  // agreement to the current policy version together with its timestamp for this account.
+  await recordConsent(env, { userId: id, seriesId, source: "login" });
+
   // Step 4: notify ALL other series with the same token hash. The client gets nothing until this completes.
   const others = (await listSeries(env, { enabledOnly: true })).filter((s) => s.series_id !== seriesId);
   const results = await syncToAllSeries(env, "/v1/artichoke/store-token-hash", {
@@ -771,10 +824,15 @@ async function handleRegister(request, env) {
   } catch (error) {
     if (error instanceof ApiError && error.status === 401 && error.code === "invalid_credentials") {
       await audit(env, "register.login_pending", { user_id: id, detail: { series_id: seriesId, reason: "series_verification_failed" } });
+      // Registration requires agreement to the terms of service and the privacy policy.
+      await recordConsent(env, { userId: id, seriesId, source: "register" });
       return jsonResponse({ ok: true, registered: true, id, series_id: seriesId, login_completed: false }, 201);
     }
     throw error;
   }
+  // Registration requires agreement to the terms of service and the privacy policy. Recorded after
+  // the internal login so the source stays "register" (the login step records source "login").
+  await recordConsent(env, { userId: id, seriesId, source: "register" });
   // A brand-new account gets its central SSO session right away (same HttpOnly cookie as a login).
   const sso = await createSsoSession(env, { userId: issued.id, seriesId: issued.series_id, tokenId: issued.token_id, expiresAt: issued.expires_at });
   const response = jsonResponse({ ...issued, registered: true }, 201);
@@ -1153,7 +1211,7 @@ async function handlePasskeyList(request, env) {
   const body = await readJsonBody(request);
   const { rec } = await authTokenCredentials(env, body);
   const res = await env.DB.prepare("SELECT credential_id, algorithm, label, created_at, last_used_at, sign_count FROM passkeys WHERE user_id = ? ORDER BY created_at").bind(rec.user_id).all();
-  return jsonResponse({ ok: true, passkeys: res.results || [] });
+  return jsonResponse({ ok: true, passkeys: res.results || [], consent: consentStatusOf(await getConsent(env, rec.user_id)) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1309,10 +1367,13 @@ function withCors(response, request, env) {
 // form fallback for browsers that drop the cookie set by a cross-site fetch, e.g. Safari/ITP).
 async function handleSsoSession(request, env) {
   const resolved = await resolveSsoSession(env, request);
-  if (!resolved) return jsonResponse({ ok: true, authenticated: false, form_bootstrap: true });
+  if (!resolved) return jsonResponse({ ok: true, authenticated: false, form_bootstrap: true, consent: consentStatusOf(null) });
   return jsonResponse({
     ok: true, authenticated: true, id: resolved.session.user_id, series_id: resolved.session.series_id,
     expires_at: resolved.session.expires_at, form_bootstrap: true,
+    // The account's terms/privacy consent record. A series page checks consent.agreed before it
+    // performs silent SSO / automatic linking; an account without the record is never treated as synced.
+    consent: consentStatusOf(await getConsent(env, resolved.session.user_id)),
   });
 }
 
@@ -1331,12 +1392,18 @@ async function issueSsoTokenForSession(env, { session, token, event, detail = {}
 }
 
 // POST /v1/sso/issue — no extra input: verifies the HttpOnly SSO cookie, confirms the anchor token
-// is still active, then mints a new token for the same account/series. The decrypt key is returned
-// once to this device and stored only encrypted (same rule as a normal login).
+// is still active and that the account has an agreed terms/privacy consent record, then mints a new
+// token for the same account/series. The decrypt key is returned once to this device and stored
+// only encrypted (same rule as a normal login). An account without the consent record is refused
+// (403 consent_required): SSO is only for accounts that agreed to the terms and privacy policy.
 async function handleSsoIssue(request, env) {
   const resolved = await resolveSsoSession(env, request);
   if (!resolved) throw new ApiError(401, "sso_session_invalid", "No active single sign-on session was found.");
   const { session, token, rawValue } = resolved;
+  const consent = consentStatusOf(await getConsent(env, session.user_id));
+  if (!consent.agreed) {
+    throw new ApiError(403, "consent_required", "Agreement to the terms of service and the privacy policy is required for single sign-on.", { consent });
+  }
   const { minted, now } = await issueSsoTokenForSession(env, { session, token, event: "sso.issue" });
   const res = jsonResponse(buildIssuedResponse(minted, { sso: true, sso_session_expires_at: session.expires_at }));
   res.headers.append("Set-Cookie", ssoCookieHeader(rawValue, Math.floor((session.expires_at - now) / 1000)));
@@ -1383,6 +1450,12 @@ async function handleSsoCheck(request, env, url) {
     return redirectResponse(withResultFragment(returnTo, `artichoke_sso_none=1&state=${encodeURIComponent(state)}`));
   }
   const { session } = resolved;
+  // An account with no agreed consent record gets no handoff code: the page comes back exactly as
+  // if there were no SSO session (never treated as "linked and consented").
+  const consent = consentStatusOf(await getConsent(env, session.user_id));
+  if (!consent.agreed) {
+    return redirectResponse(withResultFragment(returnTo, `artichoke_sso_none=1&artichoke_sso_consent_required=1&state=${encodeURIComponent(state)}`));
+  }
   const code = bytesToBase64Url(randomBytes(32));
   const codeHash = await sha256Hex(code);
   await env.DB.prepare(
@@ -1435,6 +1508,10 @@ async function handleSsoExchange(request, env) {
   const consumed = await env.DB.prepare("UPDATE sso_handoff_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL").bind(now, codeHash).run();
   if (!consumed || !consumed.meta || consumed.meta.changes !== 1) {
     throw new ApiError(401, "sso_code_used", "The sign-in code has already been used.");
+  }
+  const exchangeConsent = consentStatusOf(await getConsent(env, session.user_id));
+  if (!exchangeConsent.agreed) {
+    throw new ApiError(403, "consent_required", "Agreement to the terms of service and the privacy policy is required for single sign-on.", { consent: exchangeConsent });
   }
   const { minted } = await issueSsoTokenForSession(env, {
     session, token, event: "sso.exchange", detail: { target_origin: requestOrigin },
@@ -1523,6 +1600,9 @@ async function completeSeriesBootstrap(env, { series, id, grant, via }) {
   const verified = await verifySeriesGrant(env, series, { seriesId: series.series_id, id, grant });
   await consumeBootstrapNonce(env, { nonce: verified.nonce, seriesId: series.series_id, userId: id });
   const minted = await mintAndSync(env, { id, seriesId: series.series_id, createdBy: "series-sso", loginMode: null });
+  // The series grant is an explicit connection action by the user in the series app; record the
+  // terms/privacy consent of the current policy version together with the login.
+  await recordConsent(env, { userId: id, seriesId: series.series_id, source: "series-connect" });
   const now = nowMs();
   const sso = await createSsoSession(env, { userId: id, seriesId: series.series_id, tokenId: minted.tokenId, expiresAt: minted.expiresAt });
   await audit(env, "sso.bootstrap", { user_id: id, token_id: minted.tokenId, detail: { series_id: series.series_id, via } });
@@ -1721,6 +1801,7 @@ async function handleAccountInfo(request, env) {
     usage,
     series_id: rec.series_id,
     login_mode: rec.login_mode || null,
+    consent: consentStatusOf(await getConsent(env, rec.user_id)),
   });
 }
 
@@ -1834,6 +1915,7 @@ async function handleAccountDelete(request, env) {
     "DELETE FROM recovery_flags WHERE scope = 'token' AND target IN (SELECT token_id FROM tokens WHERE user_id = ?)",
     "DELETE FROM webauthn_challenges WHERE user_id = ?",
     "DELETE FROM passkeys WHERE user_id = ?",
+    "DELETE FROM consents WHERE user_id = ?",
     "DELETE FROM sso_sessions WHERE user_id = ?",
     "DELETE FROM tokens WHERE user_id = ?",
     "DELETE FROM audit_log WHERE user_id = ?",
@@ -1852,6 +1934,25 @@ async function handleAccountDelete(request, env) {
   return response;
 }
 
+// POST /v1/account/consent { agree?: true } — read (without agree) or record (agree: true) the
+// account's agreement to the terms of service and the Artichoke privacy policy. Recording stores
+// the current policy version with the timestamp; the account screen shows the result and the
+// date, and single sign-on / automatic sync is allowed only while this record is current.
+async function handleAccountConsent(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  if (body.agree === true) {
+    const now = nowMs();
+    await recordConsent(env, { userId: rec.user_id, seriesId: rec.series_id, source: "admin", now });
+    await audit(env, "account.consent_recorded", { user_id: rec.user_id, token_id: rec.token_id, detail: { series_id: rec.series_id, policy_version: POLICY_VERSION } });
+  }
+  return jsonResponse({
+    ok: true,
+    consent: consentStatusOf(await getConsent(env, rec.user_id)),
+    privacy_policy_url: new URL(request.url).origin + PRIVACY_POLICY_PATH,
+  });
+}
+
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -1861,6 +1962,7 @@ async function route(request, env, ctx) {
   if (method === "GET" && path === "/login.js") return jsResponse(LOGIN_JS);
   if (method === "GET" && (path === "/logout.html" || path === "/logout")) return htmlResponse(LOGOUT_HTML, env);
   if (method === "GET" && path === "/logout.js") return jsResponse(LOGOUT_JS);
+  if (method === "GET" && path === PRIVACY_POLICY_PATH) return htmlResponse(PRIVACY_HTML, env);
   if (method === "GET" && path === "/health") {
     return jsonResponse({
       ok: !!(env.DB && env.ADMIN_API_KEY && env.SERIES_AUTH_SECRET),
@@ -1888,6 +1990,7 @@ async function route(request, env, ctx) {
   if (method === "POST" && path === "/v1/account/info") return handleAccountInfo(request, env);
   if (method === "POST" && path === "/v1/account/name") return handleAccountName(request, env);
   if (method === "POST" && path === "/v1/account/password") return handleAccountPassword(request, env);
+  if (method === "POST" && path === "/v1/account/consent") return handleAccountConsent(request, env);
   if (method === "POST" && path === "/v1/account/logout-all") return handleAccountLogoutAll(request, env);
   if (method === "POST" && path === "/v1/account/delete") return handleAccountDelete(request, env);
   if (method === "POST" && path === "/v1/token/renew") return handleRenew(request, env);
@@ -1918,7 +2021,7 @@ export default {
       }
       const url = new URL(request.url);
       const path = url.pathname.replace(/\/+$/, "") || "/";
-      const isStatic = path === "/login" || path === "/ui/login" || path === "/login.js" || path === "/logout" || path === "/logout.html" || path === "/logout.js" || path === "/health";
+      const isStatic = path === "/login" || path === "/ui/login" || path === "/login.js" || path === "/logout" || path === "/logout.html" || path === "/logout.js" || path === "/privacy" || path === "/health";
       // The Worker-hosted login screen (/login) posts to its own origin's API (/v1/auth/login,
       // /v1/auth/passkey/options). Browsers attach an Origin header to those POSTs, so the
       // Worker's own origin is accepted in addition to the ALLOWED_ORIGINS host pages.

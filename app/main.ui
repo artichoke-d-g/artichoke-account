@@ -19,6 +19,7 @@
         <text id="gateTrustText" size="12">パスワードは暗号化して安全に保存され、ほかの人に読まれることはありません。</text>
       </row>
       <row id="gatePolicyRow" spacing="6">
+        <button id="gatePolicyArtichoke" variant="text" size="s" on-click="openPrivacy">Artichoke のプライバシーポリシー</button>
         <button id="gatePolicySentaro" variant="text" size="s" on-click="openPolicies">Sentaro の規約</button>
         <button id="gatePolicySk" variant="text" size="s" on-click="openPoliciesSk">SK の規約</button>
       </row>
@@ -218,9 +219,13 @@
               <icon name="file" size="24"/>
               <text id="policyCardTitle" size="18">プライバシーと利用規約</text>
             </row>
-            <text id="policyCardText" size="13">Artichoke Account は、利用するサービスの利用規約およびプライバシーポリシーに従って提供されます。Artichoke 名義の規約ページは準備中です。</text>
+            <text id="policyCardText" size="13">Artichoke Account は、Artichoke のプライバシーポリシーと、利用する各サービスの利用規約・プライバシーポリシーに従って提供されます。</text>
+            <button id="policyArtichokeBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPrivacy">Artichoke のプライバシーポリシーを見る</button>
             <button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">Sentaro の利用規約・個人情報処理政策を見る</button>
             <button id="policySkBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPoliciesSk">SK の利用規約・プライバシーポリシーを見る</button>
+            <text id="consentStatus" bind="consentStatus" size="13"></text>
+            <button id="consentAgreeBtn" variant="filled" size="m" on-click="agreeConsent">利用規約とプライバシーポリシーに同意する</button>
+            <text id="consentNote" size="12">同意すると、同意した日時が記録されます。同意が記録されるまで、各サービスへの自動ログイン（同期）は行われません。</text>
           </card>
 
           <card id="developerCard" spacing="10">

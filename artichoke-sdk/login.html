@@ -39,6 +39,11 @@
   .mode:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .mode:disabled { cursor: default; }
   .hint { margin: -8px 0 0; min-height: 1.5em; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .consent { display: flex; align-items: flex-start; gap: 10px; margin: -4px 0 0; color: #3c4043; font-size: 13px; line-height: 1.65; cursor: pointer; }
+  .consent input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--brand); cursor: pointer; }
+  .consent input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .consent input:disabled { cursor: not-allowed; }
+  .consent a { color: #008c8c; }
   .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
   .btn { min-height: 40px; padding: 10px 22px; border-radius: 4px; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; transition: background-color 120ms ease, box-shadow 120ms ease; }
   .btn.primary { border: 0; background: var(--brand); color: var(--on-brand); font-weight: 700; }
@@ -102,6 +107,10 @@
         <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128">
       </div>
       <p class="hint" id="mode-hint">ID とパスワードでログインします。</p>
+      <label class="consent" for="login-consent">
+        <input id="login-consent" name="consent" type="checkbox">
+        <span><a href="/privacy" target="_blank" rel="noopener noreferrer">Artichoke プライバシーポリシー</a> と利用規約・個人情報処理政策に同意します</span>
+      </label>
       <div class="actions">
         <button id="cancel" type="button" class="btn ghost">キャンセル</button>
         <button id="submit" type="submit" class="btn primary">ログイン</button>
@@ -123,6 +132,10 @@
         <input id="register-password-confirm" name="password-confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
       </div>
       <p class="hint" id="register-hint">ID は 64 文字以内、パスワードは 8 文字以上で入力してください。</p>
+      <label class="consent" for="register-consent">
+        <input id="register-consent" name="consent" type="checkbox">
+        <span><a href="/privacy" target="_blank" rel="noopener noreferrer">Artichoke プライバシーポリシー</a> と利用規約・個人情報処理政策に同意します</span>
+      </label>
       <div class="actions">
         <button id="register-cancel" type="button" class="btn ghost">キャンセル</button>
         <button id="register-submit" type="submit" class="btn primary">アカウントを作成</button>
@@ -131,7 +144,7 @@
     </form>
 
     <p class="account-note">認証情報はアカウントサービスへ送信され、元のサービスへ認証結果を安全に返します。パスワードはハッシュ値のみ保存され、端末専用の復号キーはサーバーに保存されません。<br>
-    ログインまたは新規登録した時点で<a href="https://search3958.github.io/policies/">利用規約 および 個人情報処理政策</a>へ同意したものと認識します。</p>
+    <a href="https://search3958.github.io/policies/">利用規約 および 個人情報処理政策</a> と <a href="/privacy">Artichoke プライバシーポリシー</a> をご確認のうえ、チェックを入れて続行してください。同意した日時は記録されます。</p>
   </section>
 </main>
 <script src="/login.js"></script>

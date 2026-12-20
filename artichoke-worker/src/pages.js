@@ -5,9 +5,137 @@
 //   but the screen never asks for both at once (the API's legacy mode "both" is not exposed).
 //   /logout, /logout.html            — logout confirmation UI
 //   /logout.js                       — logout UI script
+//   /privacy                         — Artichoke privacy policy (the single canonical policy URL)
 // Copies of the static pages live in artichoke-sdk/ (keep in sync).
 // All DOM updates use textContent; messages to the host window use an explicit
 // targetOrigin (the verified requester origin) plus the SDK-generated nonce.
+
+// Artichoke privacy policy (minimal). Served at /privacy with a strict CSP (no scripts).
+// Linked from the account screen, its footer and the login screen. Keep POLICY_VERSION in index.js
+// and the revision date below in sync when the wording changes.
+export const PRIVACY_HTML = `<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Artichoke プライバシーポリシー — Artichoke Account</title>
+<meta name="description" content="Artichoke Development Group の Artichoke Account における個人情報の取り扱い（プライバシーポリシー）です。">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://artichoke-account.artichoke-dg.workers.dev/privacy">
+<meta name="theme-color" content="#f8f8f9">
+<style>
+  :root { color-scheme: light; --brand: #00BBBB; --ink: #202124; --heading: #141C24; --muted: #5f6368; --line: #dadce0; --surface: #ffffff; --page: #f8f8f9; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--page); color: var(--ink); font-family: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: #008c8c; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+  a:hover { color: #006f6f; }
+  a:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px; }
+  .policy-page { width: 100%; max-width: 760px; margin: 0 auto; padding: 48px 24px 40px; }
+  .policy-header { margin-bottom: 20px; }
+  .policy-logo { display: block; width: 40px; height: 40px; margin-bottom: 12px; }
+  .policy-eyebrow { margin: 0 0 4px; color: #008c8c; font-size: 12px; font-weight: 600; letter-spacing: .04em; }
+  .policy-title { margin: 0; color: var(--heading); font-size: 28px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+  .policy-subtitle { margin: 10px 0 0; color: var(--muted); font-size: 14px; line-height: 1.8; }
+  .policy-card { padding: 30px 34px; border-radius: 52px; corner-shape: superellipse(1.6); background: var(--surface); box-shadow: 0 4px 32px rgba(0, 0, 0, .02); }
+  .policy-card section + section { margin-top: 22px; padding-top: 20px; border-top: 1px solid #f1f3f4; }
+  .policy-card h2 { margin: 0 0 8px; color: var(--heading); font-size: 16px; font-weight: 600; line-height: 1.5; }
+  .policy-card p { margin: 0 0 6px; color: #3c4043; font-size: 14px; line-height: 1.85; }
+  .policy-card p:last-child { margin-bottom: 0; }
+  .policy-card ul { margin: 4px 0 6px; padding-left: 1.35em; }
+  .policy-card li { margin: 0 0 4px; color: #3c4043; font-size: 14px; line-height: 1.8; }
+  .policy-card li:last-child { margin-bottom: 0; }
+  .policy-meta { color: var(--muted) !important; font-size: 13px !important; }
+  .policy-foot { margin: 22px 0 0; text-align: center; font-size: 13px; }
+  @media (max-width: 520px) {
+    .policy-page { padding: 28px 14px 24px; }
+    .policy-title { font-size: 23px; }
+    .policy-card { padding: 22px 18px; border-radius: 32px; }
+    .policy-card section + section { margin-top: 18px; padding-top: 16px; }
+    .policy-card p, .policy-card li { font-size: 13px; line-height: 1.85; }
+  }
+  @media (max-width: 400px) {
+    .policy-page { padding: 24px 10px 20px; }
+    .policy-card { padding: 20px 15px; }
+  }
+</style>
+</head>
+<body>
+<main class="policy-page">
+  <header class="policy-header">
+    <svg class="policy-logo" viewBox="0 0 20 20" role="img" aria-label="Artichoke">
+      <path d="M19.4142 9.41421C19.7032 9.70324 19.8478 9.84776 19.9239 10.0315C20 10.2153 20 10.4197 20 10.8284V18C20 18.9428 20 19.4142 19.7071 19.7071C19.4142 20 18.9428 20 18 20H10.8284C10.4197 20 10.2153 20 10.0315 19.9239C9.84776 19.8478 9.70324 19.7032 9.41421 19.4142L5 15H13C13.9428 15 14.4142 15 14.7071 14.7071C15 14.4142 15 13.9428 15 13V5L19.4142 9.41421ZM9.17157 0C9.58032 0 9.7847 0 9.96847 0.0761205C10.1522 0.152241 10.2968 0.296756 10.5858 0.585786L15 5H7C6.05719 5 5.58579 5 5.29289 5.29289C5 5.58579 5 6.05719 5 7V15L0.585786 10.5858C0.296756 10.2968 0.152241 10.1522 0.0761205 9.96847C0 9.7847 0 9.58032 0 9.17157V2C0 1.05719 0 0.585786 0.292893 0.292893C0.585786 0 1.05719 0 2 0H9.17157Z" fill="#141C24"/>
+      <path d="M19.4142 9.41421C19.7032 9.70324 19.8478 9.84776 19.9239 10.0315C20 10.2153 20 10.4197 20 10.8284V18C20 18.9428 20 19.4142 19.7071 19.7071C19.4142 20 18.9428 20 18 20H10.8284C10.4197 20 10.2153 20 10.0315 19.9239C9.84776 19.8478 9.70324 19.7032 9.41421 19.4142L5 15H13C13.9428 15 14.4142 15 14.7071 14.7071C15 14.4142 15 13.9428 15 13V5L19.4142 9.41421Z" fill="#00BBBB"/>
+    </svg>
+    <p class="policy-eyebrow">Artichoke Account</p>
+    <h1 class="policy-title">Artichoke プライバシーポリシー</h1>
+    <p class="policy-subtitle">Artichoke Development Group（以下「当方」）は、Artichoke Account および Artichoke のアカウント連携機能における個人情報を、このポリシーに従って取り扱います。</p>
+  </header>
+
+  <article class="policy-card">
+    <section id="operator">
+      <h2>運営</h2>
+      <p>Artichoke Development Group</p>
+    </section>
+
+    <section id="information">
+      <h2>取得する情報</h2>
+      <ul>
+        <li>アカウント ID（表示名）</li>
+        <li>パスワードのハッシュ（元のパスワードは保存しません）</li>
+        <li>パスキー（WebAuthn の公開鍵・資格情報 ID など）</li>
+        <li>サービスごとの識別子（各サービスで使う shadow ID など）</li>
+        <li>ログイン状態のトークン（ハッシュとして保存し、端末専用の復号キーはサーバーに保存しません）</li>
+        <li>各サービスが Artichoke 経由で保存するデータへの参照（保存領域のパス・文字数・更新日時など）</li>
+      </ul>
+    </section>
+
+    <section id="storage">
+      <h2>保存先</h2>
+      <p>Cloudflare Workers および Cloudflare D1（各サービスごとに専用の D1 データベース）に保存します。</p>
+    </section>
+
+    <section id="purpose">
+      <h2>利用目的</h2>
+      <ul>
+        <li>Artichoke Account へのログイン</li>
+        <li>Artichoke の各サービス間でのシングルサインオン（SSO）</li>
+        <li>ユーザーが明示的に同期したデータの保存</li>
+      </ul>
+    </section>
+
+    <section id="third-party">
+      <h2>第三者提供</h2>
+      <p>取得した情報を第三者に提供することはありません。ただし、ユーザーが利用するサービスへログインに必要な情報を受け渡す場合を除きます。</p>
+    </section>
+
+    <section id="retention">
+      <h2>保存期間と削除</h2>
+      <p>アカウントを削除すると、ログイン情報・パスキー・トークン・同意の記録・保存しているデータが削除され、元に戻せません。アカウントは <a href="https://artichoke-d-g.github.io/artichoke-account/">Artichoke Account 管理画面</a> の「セキュリティ」から、いつでも削除できます。</p>
+    </section>
+
+    <section id="series-policies">
+      <h2>各サービスの規約・プライバシーポリシー</h2>
+      <p>Artichoke Account で利用する各サービスには、それぞれの利用規約・プライバシーポリシーも適用されます。</p>
+      <ul>
+        <li><a href="https://search3958.github.io/policies/" target="_blank" rel="noopener noreferrer">Sentaro 利用規約・個人情報処理政策</a></li>
+        <li><a href="https://sk-hub.jp/policies/" target="_blank" rel="noopener noreferrer">SK 利用規約・プライバシーポリシー</a></li>
+      </ul>
+      <p>同意が記録されるまで、Artichoke から各サービスへの自動ログイン（同期）は行われません。同意の状況は Artichoke Account 管理画面の「データとプライバシー」で確認・記録できます。</p>
+    </section>
+
+    <section id="contact">
+      <h2>改定日とお問い合わせ</h2>
+      <p class="policy-meta">最終改定日: 2026年12月21日（版: 2026-12-21）</p>
+      <p>このポリシーについてのご質問やご意見は、<a href="https://docs.google.com/forms/d/e/1FAIpQLSegCKF2UdLdEA7cQ6y3PS3vlZ8fT29KnEyo26RDl15ocIM1Ig/viewform" target="_blank" rel="noopener noreferrer">お問い合わせフォーム</a> よりご連絡ください。</p>
+    </section>
+  </article>
+
+  <p class="policy-foot"><a href="/login">Artichoke Account のログイン画面へ</a></p>
+</main>
+</body>
+</html>
+`;
 
 export const LOGIN_HTML = `<!doctype html>
 <html lang="ja">
@@ -50,6 +178,11 @@ export const LOGIN_HTML = `<!doctype html>
   .mode:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .mode:disabled { cursor: default; }
   .hint { margin: -8px 0 0; min-height: 1.5em; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .consent { display: flex; align-items: flex-start; gap: 10px; margin: -4px 0 0; color: #3c4043; font-size: 13px; line-height: 1.65; cursor: pointer; }
+  .consent input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--brand); cursor: pointer; }
+  .consent input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .consent input:disabled { cursor: not-allowed; }
+  .consent a { color: #008c8c; }
   .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
   .btn { min-height: 40px; padding: 10px 22px; border-radius: 4px; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; transition: background-color 120ms ease, box-shadow 120ms ease; }
   .btn.primary { border: 0; background: var(--brand); color: var(--on-brand); font-weight: 700; }
@@ -113,6 +246,10 @@ export const LOGIN_HTML = `<!doctype html>
         <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128">
       </div>
       <p class="hint" id="mode-hint">ID とパスワードでログインします。</p>
+      <label class="consent" for="login-consent">
+        <input id="login-consent" name="consent" type="checkbox">
+        <span><a href="/privacy" target="_blank" rel="noopener noreferrer">Artichoke プライバシーポリシー</a> と利用規約・個人情報処理政策に同意します</span>
+      </label>
       <div class="actions">
         <button id="cancel" type="button" class="btn ghost">キャンセル</button>
         <button id="submit" type="submit" class="btn primary">ログイン</button>
@@ -134,6 +271,10 @@ export const LOGIN_HTML = `<!doctype html>
         <input id="register-password-confirm" name="password-confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
       </div>
       <p class="hint" id="register-hint">ID は 64 文字以内、パスワードは 8 文字以上で入力してください。</p>
+      <label class="consent" for="register-consent">
+        <input id="register-consent" name="consent" type="checkbox">
+        <span><a href="/privacy" target="_blank" rel="noopener noreferrer">Artichoke プライバシーポリシー</a> と利用規約・個人情報処理政策に同意します</span>
+      </label>
       <div class="actions">
         <button id="register-cancel" type="button" class="btn ghost">キャンセル</button>
         <button id="register-submit" type="submit" class="btn primary">アカウントを作成</button>
@@ -142,7 +283,7 @@ export const LOGIN_HTML = `<!doctype html>
     </form>
 
     <p class="account-note">認証情報はアカウントサービスへ送信され、元のサービスへ認証結果を安全に返します。パスワードはハッシュ値のみ保存され、端末専用の復号キーはサーバーに保存されません。<br>
-    ログインまたは新規登録した時点で<a href="https://search3958.github.io/policies/">利用規約 および 個人情報処理政策</a>へ同意したものと認識します。</p>
+    <a href="https://search3958.github.io/policies/">利用規約 および 個人情報処理政策</a> と <a href="/privacy">Artichoke プライバシーポリシー</a> をご確認のうえ、チェックを入れて続行してください。同意した日時は記録されます。</p>
   </section>
 </main>
 <script src="/login.js"></script>
@@ -183,6 +324,8 @@ export const LOGIN_JS = `(function () {
   var registerStatusEl = document.getElementById("register-status");
   var registerSubmitBtn = document.getElementById("register-submit");
   var registerCancelBtn = document.getElementById("register-cancel");
+  var loginConsentInput = document.getElementById("login-consent");
+  var registerConsentInput = document.getElementById("register-consent");
   var mode = "password";
   var busy = false;
 
@@ -430,6 +573,8 @@ export const LOGIN_JS = `(function () {
     registerIdInput.disabled = next;
     registerPasswordInput.disabled = next;
     registerConfirmInput.disabled = next;
+    if (loginConsentInput) loginConsentInput.disabled = next;
+    if (registerConsentInput) registerConsentInput.disabled = next;
     for (var i = 0; i < modeButtons.length; i++) modeButtons[i].disabled = next;
     for (var j = 0; j < tabButtons.length; j++) tabButtons[j].disabled = next;
   }
@@ -480,13 +625,19 @@ export const LOGIN_JS = `(function () {
       passwordInput.focus();
       return;
     }
+    // Explicit consent to the privacy policy and the terms of service (recorded in D1 by the API).
+    if (!loginConsentInput || !loginConsentInput.checked) {
+      setStatus(statusEl, "Artichoke プライバシーポリシーと利用規約への同意が必要です。", "error");
+      if (loginConsentInput) loginConsentInput.focus();
+      return;
+    }
     setStatus(statusEl, "確認しています…", "");
     setBusy(true);
     var assertionPromise = mode === "passkey"
       ? getAssertion(id)
       : Promise.resolve(null);
     assertionPromise.then(function (assertion) {
-      var body = withSeries({ id: id, mode: mode });
+      var body = withSeries({ id: id, mode: mode, consent: true });
       if (mode === "password") body.password = password;
       if (assertion) body.passkey = assertion;
       return postJson("/v1/auth/login", body);
@@ -522,9 +673,15 @@ export const LOGIN_JS = `(function () {
     if (Array.from(password).length < 8) { setStatus(registerStatusEl, "パスワードは 8 文字以上で入力してください。", "error"); registerPasswordInput.focus(); return; }
     if (Array.from(password).length > 128) { setStatus(registerStatusEl, "パスワードは 128 文字以内で入力してください。", "error"); registerPasswordInput.focus(); return; }
     if (password !== confirm) { setStatus(registerStatusEl, "パスワードが一致しません。", "error"); registerConfirmInput.focus(); return; }
+    // Registration always requires the explicit consent check.
+    if (!registerConsentInput || !registerConsentInput.checked) {
+      setStatus(registerStatusEl, "Artichoke プライバシーポリシーと利用規約への同意が必要です。", "error");
+      if (registerConsentInput) registerConsentInput.focus();
+      return;
+    }
     setStatus(registerStatusEl, "作成しています…", "");
     setBusy(true);
-    postJson("/v1/auth/register", withSeries({ id: id, password: password })).then(function (res) {
+    postJson("/v1/auth/register", withSeries({ id: id, password: password, consent: true })).then(function (res) {
       registerPasswordInput.value = "";
       registerConfirmInput.value = "";
       var creds = credentialsFromResponse(res);

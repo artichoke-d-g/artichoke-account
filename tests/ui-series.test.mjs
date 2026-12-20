@@ -25,11 +25,14 @@ test("main.ui: usage card is series-neutral, progress max is dynamic, limit note
   assert.ok(!/<progress id="usageProgress"[^>]*max="200000"/.test(ui), "progress max must not be fixed to 200000");
   assert.match(ui, /<text id="usageLimitsNote" size="12">保存の上限はサービスごとに異なります。Sentaro: 200,000 文字 \/ SK Hub: 合計上限なし（1項目 100,000 文字まで）。上限は変更されることがあります。<\/text>/);
 
-  // Policy card: Sentaro link kept, SK link added, Artichoke-follows-series-terms wording, typo removed.
+  // Policy card: Sentaro link kept, SK link added, Artichoke privacy policy link added (the
+  // "準備中" placeholder is gone), typo removed.
   assert.match(ui, /<button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">Sentaro の利用規約・個人情報処理政策を見る<\/button>/);
   assert.match(ui, /<button id="policySkBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPoliciesSk">SK の利用規約・プライバシーポリシーを見る<\/button>/);
+  assert.match(ui, /<button id="policyArtichokeBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPrivacy">Artichoke のプライバシーポリシーを見る<\/button>/);
   assert.ok(!ui.includes("系列のの"), "typo 系列のの must be fixed");
-  assert.match(ui, /Artichoke Account は、利用するサービスの利用規約およびプライバシーポリシーに従って提供されます。Artichoke 名義の規約ページは準備中です。/);
+  assert.match(ui, /Artichoke Account は、Artichoke のプライバシーポリシーと、利用する各サービスの利用規約・プライバシーポリシーに従って提供されます。/);
+  assert.ok(!ui.includes("準備中"), "the Artichoke policy placeholder must be gone");
 
   // Gate (logged out): both policy links and the series-terms note.
   assert.match(ui, /<button id="gatePolicySentaro" variant="text" size="s" on-click="openPolicies">Sentaro の規約<\/button>/);

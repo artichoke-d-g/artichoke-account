@@ -235,8 +235,9 @@ export class ArtichokeClient {
       return { ok: false, handled: true, reason: "state_mismatch" };
     }
     if (none !== null) {
-      finish({ result: "none" });
-      return { ok: false, handled: true, reason: "none" };
+      const consentRequired = params.get("artichoke_sso_consent_required") !== null;
+      finish({ result: consentRequired ? "consent_required" : "none" });
+      return { ok: false, handled: true, reason: consentRequired ? "consent_required" : "none" };
     }
     if (!SSO_HANDOFF_CODE_RE.test(code)) {
       finish({ result: "invalid_code" });
@@ -303,6 +304,8 @@ export class ArtichokeClient {
     const silent = await this.trySilentSSO();
     if (silent && silent.ok) return silent;
     if (!redirect) return silent;
+    // Account has no terms/privacy consent record: no top-level redirect round-trip either.
+    if (silent && silent.reason === "consent_required") return { ok: false, reason: "consent_required", consent_required: true, silent };
     if (this.isLoggedOutSuppressed()) return { ok: false, reason: "logged_out", silent };
     const redirected = await this.checkSSOViaRedirect({ returnTo, cooldownMs });
     if (redirected && redirected.ok) {
@@ -539,6 +542,21 @@ export class ArtichokeClient {
   // Delete the account (password confirmation required on the server). Irreversible.
   async deleteAccount(password) {
     return this._accountPost("/v1/account/delete", { password }, { endSession: true });
+  }
+
+  // Current terms-of-service / privacy-policy consent record of the logged-in account.
+  async getConsent() {
+    const c = this.loadCredentials();
+    if (!c) throw new ArtichokeError("not_logged_in", "Login required.");
+    return this._post("/v1/account/consent", { id: c.id, token_id: c.token_id, decrypt_key: c.decrypt_key });
+  }
+
+  // Record agreement to the terms of service and the Artichoke privacy policy (current version).
+  // While no current record exists, single sign-on / automatic sync stays off for this account.
+  async recordConsent() {
+    const c = this.loadCredentials();
+    if (!c) throw new ArtichokeError("not_logged_in", "Login required.");
+    return this._post("/v1/account/consent", { id: c.id, token_id: c.token_id, decrypt_key: c.decrypt_key, agree: true });
   }
 
   // ---- login via the Worker-hosted login screen (/login) ---------------------
