@@ -8,7 +8,7 @@
 // この画面（一般向け）には token_id や復号キー、同期状態、エラーコードなどの内部情報を
 // 渡さない・表示しない。詳しい情報は ./developer.html にある。
 
-import { ArtichokeClient, ArtichokeError } from "./artichoke-sdk/artichoke-client.js";
+import { ArtichokeClient } from "./artichoke-sdk/artichoke-client.js";
 
 const WORKER_BASE_URL = "https://artichoke-account.artichoke-dg.workers.dev";
 const ENGINE_URL = "https://search3958.github.io/frameworks/mosaicboard/v5/web/app.js";
@@ -110,6 +110,11 @@ async function opLogin(params) {
   if (client.isLoggedIn()) return sessionLines();
   const tab = params.get("tab") === "register" ? "register" : "login";
   try {
+    // A valid central SSO session signs in without any input (no popup at all).
+    if (tab === "login") {
+      const sso = await client.trySilentSSO();
+      if (sso && sso.ok) return sessionLines([line("cancelled", "0")]);
+    }
     // The Worker-hosted /login screen (login / register tabs, password / passkey — 2 choices).
     // No series is shown or sent; the Worker auto-detects the account's series.
     const res = await client.loginWithUI({ mode: "popup", loginMode: "password", tab });
@@ -155,33 +160,6 @@ async function opAddPasskey() {
   }
 }
 
-async function opMigrate() {
-  if (!client.isLoggedIn()) return authFailure();
-  const password = stateValue("migratePassword");
-  if (!password) return failLines("パスワードを入力してください。");
-  try {
-    const res = await client.request({ method: "POST", path: "/v1/migrate", body: { password } });
-    const data = res && res.response && res.response.data;
-    if (!data || data.ok !== true) {
-      const code = (data && data.error && data.error.code) || "migrate_failed";
-      throw new ArtichokeError(code, (data && data.error && data.error.message) || code);
-    }
-    const copied = Array.isArray(data.new_storage && data.new_storage.copied_paths) ? data.new_storage.copied_paths.length : 0;
-    const failed = Array.isArray(data.failed_keys) ? data.failed_keys.length : 0;
-    const skipped = Array.isArray(data.skipped_legacy_keys) ? data.skipped_legacy_keys.length : 0;
-    return okLines([
-      line("domains", data.domains_count ?? 0),
-      line("copied", copied),
-      line("failed", failed),
-      line("skipped", skipped),
-    ]);
-  } catch (err) {
-    if (isAuthFailure(err)) return authFailure();
-    if (err && err.code === "invalid_password") return failLines("パスワードが正しくありません。");
-    return failLines(friendlyError(err));
-  }
-}
-
 async function opLogout() {
   if (!client.isLoggedIn()) {
     client.clearCredentials();
@@ -222,7 +200,6 @@ async function bridgeGet(url) {
     if (op === "login") return await opLogin(params);
     if (op === "passkeys") return await opPasskeys();
     if (op === "addPasskey") return await opAddPasskey();
-    if (op === "migrate") return await opMigrate();
     if (op === "logout") return await opLogout();
     return failLines(GENERIC);
   } catch (err) {
@@ -234,16 +211,6 @@ async function bridgeGet(url) {
 // ---------- mosaicboard boot ----------
 
 let started = false;
-
-function enhanceDom() {
-  // mosaicboard の input は通常のテキスト欄なので、0F8 のパスワード欄だけ伏せ字にする。
-  const password = document.querySelector('#app-root [data-mb-id="migratePassword"]');
-  if (password) {
-    password.type = "password";
-    password.autocomplete = "off";
-    password.setAttribute("spellcheck", "false");
-  }
-}
 
 function onReady(event) {
   if (started) return;
@@ -261,11 +228,28 @@ function onReady(event) {
     },
   };
 
-  enhanceDom();
-  try {
-    runtime.engine.callAppWithString("applySession", sessionLines(), runtime.wrenFile || "logic.wren");
-  } catch { /* the app still starts in its logged-out state */ }
-  requestAnimationFrame(() => document.documentElement.setAttribute("data-mb-ready", "1"));
+  const apply = () => {
+    try {
+      runtime.engine.callAppWithString("applySession", sessionLines(), runtime.wrenFile || "logic.wren");
+    } catch { /* the app still starts in its logged-out state */ }
+  };
+  const reveal = () => requestAnimationFrame(() => document.documentElement.setAttribute("data-mb-ready", "1"));
+
+  apply();
+  if (client.isLoggedIn()) {
+    reveal();
+    return;
+  }
+  // No local credentials yet: a valid central SSO session signs in without any input. The page is
+  // revealed after the attempt (or after a short wait) so the login gate does not flash.
+  let revealed = false;
+  const revealOnce = () => { if (!revealed) { revealed = true; reveal(); } };
+  const timer = setTimeout(revealOnce, 2500);
+  client.trySilentSSO().then((res) => {
+    clearTimeout(timer);
+    if (res && res.ok) apply();
+    revealOnce();
+  }).catch(() => { clearTimeout(timer); revealOnce(); });
 }
 
 adoptLegacySession();

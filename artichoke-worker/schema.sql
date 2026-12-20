@@ -115,3 +115,30 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(user_id, created_at);
+
+-- Central single sign-on: an HttpOnly cookie (artichoke_sso) on the Worker origin points at one row.
+-- secret_hash is SHA-256 of the cookie secret (the cookie value itself is never stored).
+-- token_id is the anchor token issued by the login; renewals/reissues keep it up to date.
+CREATE TABLE IF NOT EXISTS sso_sessions (
+  session_id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL,
+  series_id TEXT NOT NULL,
+  token_id TEXT NOT NULL,
+  secret_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER,
+  revoked_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sso_sessions_token ON sso_sessions(token_id);
+CREATE INDEX IF NOT EXISTS idx_sso_sessions_user ON sso_sessions(user_id);
+
+-- Tokens minted through /v1/sso/issue (per origin), linked to their SSO session so a logout can
+-- revoke exactly those tokens as well.
+CREATE TABLE IF NOT EXISTS sso_issued_tokens (
+  token_id TEXT PRIMARY KEY NOT NULL,
+  session_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sso_issued_session ON sso_issued_tokens(session_id);

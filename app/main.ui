@@ -120,13 +120,9 @@
               <icon name="history" size="24"/>
               <text id="migrateCardTitle" size="18">0F8 データの引き継ぎ</text>
             </row>
-            <text id="migrateCardText" size="13">以前の 0F8 アカウントに保存していたデータを、この Artichoke アカウントへ引き継ぎます。</text>
-            <text id="migrateCardNote" size="13">引き継ぎには、0F8 アカウントのパスワードが必要です。元のデータはそのまま残るので、引き継ぎ後もこれまでどおり使えます。</text>
-            <text id="migratePasswordTitle" size="13">0F8 アカウントのパスワード</text>
-            <input id="migratePassword" bind="migratePassword" placeholder="パスワードを入力"/>
-            <button id="migrateBtn" variant="filled" size="m" on-click="migrate">引き継ぎを開始</button>
-            <text id="migrateHint" size="12">パスワードは引き継ぎの確認にのみ使われ、保存されません。</text>
-            <text id="migrateStatus" bind="migrateStatus" size="13"></text>
+            <text id="migrateCardText" size="13">Sentaro で Artichoke を通してログインすると、0F8 アカウントのデータは自動で引き継がれます。パスワードをもう一度入力する必要はありません。</text>
+            <text id="migrateCardNote" size="13">すでに 0F8 でログイン中のデータがある場合は、Sentaro の引き継ぎページを開くと自動で移します。元のデータはそのまま残ります。</text>
+            <button id="migrateOpen" variant="filled" size="m" icon-end="open_in_new" on-click="openMigratePage">Sentaro の引き継ぎページを開く</button>
           </card>
 
           <card id="policyCard" spacing="10">

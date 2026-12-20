@@ -3,6 +3,8 @@
 // Responsibilities:
 //  - login (mode: 'password' | 'passkey'; the backend still accepts legacy 'both'), passkey registration through WebAuthn
 //  - device-local credential store: token_id + decrypt_key only (the key never leaves this device except to the Artichoke endpoint)
+//  - silent single sign-on: when the central Worker's HttpOnly SSO cookie is valid, trySilentSSO() / ensureSession()
+//    obtain a fresh token_id + decrypt_key for the same account without asking the user for anything
 //  - automatic token renewal after 24h with the same renewal_request_id reused on retry (30s server grace)
 //  - data requests with request_id deduplication, automatic recovery on token_reissue_required
 //  - logout via the Artichoke logout UI (popup or iframe, strict postMessage origin + nonce checks)
@@ -136,11 +138,44 @@ export class ArtichokeClient {
     return !!(c && c.token_id && c.decrypt_key && c.expires_at > this.now());
   }
 
+  // ---- central single sign-on (no extra input) --------------------------------
+
+  // Asks the central Worker for a fresh token using the HttpOnly single sign-on cookie
+  // (artichoke_sso) that a previous login on this browser set on the Worker origin. The cookie
+  // never carries a decrypt key or raw token: the Worker confirms the anchor token is still
+  // active and mints a new token for the same account/series; the decrypt key is returned once
+  // and kept on this device only, exactly like a normal login. Never throws for "no SSO
+  // session": returns { ok: false, reason } so callers can fall back to the login UI.
+  async trySilentSSO() {
+    if (this.isLoggedIn()) return { ok: true, cached: true, ...this.loadCredentials() };
+    let res;
+    try {
+      res = await this._post("/v1/sso/issue", {}, { credentials: "include" });
+    } catch (err) {
+      if (err instanceof ArtichokeError) return { ok: false, reason: err.code || `http_${err.status}` };
+      return { ok: false, reason: "unavailable" };
+    }
+    if (!res || typeof res.token_id !== "string" || typeof res.decrypt_key !== "string" || !Number.isFinite(res.expires_at)) {
+      return { ok: false, reason: "invalid_response" };
+    }
+    const stored = credentialsFromResponse(res);
+    this.saveCredentials(stored);
+    return { ok: true, ...stored };
+  }
+
+  // Returns the current device session, or obtains one from the central SSO session without
+  // asking the user for anything. { ok: false } means the user has to sign in through the UI.
+  async ensureSession() {
+    if (this.isLoggedIn()) return { ok: true, ...this.loadCredentials() };
+    if (this.loadCredentials()) this.clearCredentials(); // expired / stale local credentials
+    return this.trySilentSSO();
+  }
+
   _newRequestId(prefix) {
     return `${prefix}-${randomToken(18)}`.slice(0, 60);
   }
 
-  async _post(path, body, { timeoutMs = this.fetchTimeoutMs } = {}) {
+  async _post(path, body, { timeoutMs = this.fetchTimeoutMs, credentials = "include" } = {}) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     let timer;
     const timeout = new Promise((_, reject) => {
@@ -153,7 +188,9 @@ export class ArtichokeClient {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
-          credentials: "omit",
+          // "include" so the central SSO cookie is sent/stored (the Worker allows credentials only
+          // for the origins listed in ALLOWED_ORIGINS).
+          credentials,
           cache: "no-store",
           ...(controller ? { signal: controller.signal } : {}),
         }),

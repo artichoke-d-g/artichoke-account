@@ -547,6 +547,67 @@ export function createArtichokeExtension() {
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Automatic migration (HMAC channel only): called by the Artichoke central Worker right after
+  // a password login was verified by this series. Same work as POST /v1/migrate through /v1/data,
+  // but skips an account that was already migrated and returns only counts (never plaintext data).
+  // -------------------------------------------------------------------------
+
+  async function countDomainsItems(domains) {
+    let count = 0;
+    for (const payload of Object.values(domains || {})) {
+      if (payload && payload.items && typeof payload.items === "object") count += Object.keys(payload.items).length;
+    }
+    return count;
+  }
+
+  async function handleAutoMigrate(env, body) {
+    const id = normalizeUserId(body.id);
+    const force = body.force === true;
+    const password = typeof body.password === "string" && body.password.length > 0 ? body.password : null;
+    const accessKey = typeof body.data_access_key === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.data_access_key) ? body.data_access_key : null;
+    if (!password && !accessKey) throw new ExtError(400, "credentials_required", "password or data_access_key is required.");
+
+    const account = await env.DB.prepare("SELECT id, data FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+    if (!account) throw new ExtError(404, "account_not_found", "Account not found.");
+
+    const existing = await env.DB.prepare("SELECT user_id, migrated_at, domains_count, details_json FROM artichoke_migrations WHERE user_id = ? LIMIT 1").bind(id).first();
+    if (existing && !force) {
+      let items = 0;
+      try { items = Number(JSON.parse(existing.details_json || "{}").items_count) || 0; } catch { /* ignore */ }
+      return jsonResponse({ ok: true, migrated: false, already: true, migrated_at: existing.migrated_at, domains_count: existing.domains_count, items_count: items });
+    }
+
+    // No encrypted domains yet: leave no migration record behind so data written to 0F8 later can
+    // still be carried over by a future login.
+    let stored = {};
+    try { stored = JSON.parse(account.data || "{}"); } catch { stored = {}; }
+    const hasDomains = !!(stored && stored.domains && typeof stored.domains === "object" && Object.keys(stored.domains).length > 0);
+    if (!hasDomains && !force) {
+      return jsonResponse({ ok: true, migrated: false, empty: true, domains_count: 0, items_count: 0 });
+    }
+
+    const result = await handleMigration(env, id, password ? { password } : { data_access_key: accessKey });
+    if (result.status !== 200 || !result.body || result.body.ok !== true) {
+      const err = (result.body && result.body.error) || { code: "migration_failed", message: "Migration failed." };
+      throw new ExtError(result.status || 500, err.code || "migration_failed", err.message || "Migration failed.");
+    }
+    const b = result.body;
+    const domains_count = Number(b.domains_count) || 0;
+    const items_count = await countDomainsItems(b.domains);
+    const skipped_count = Array.isArray(b.skipped_legacy_keys) ? b.skipped_legacy_keys.length : 0;
+    const failed_count = Array.isArray(b.failed_keys) ? b.failed_keys.length : 0;
+    const copied_count = Array.isArray(b.new_storage && b.new_storage.copied_paths) ? b.new_storage.copied_paths.length : 0;
+    try {
+      const details = {
+        served: Object.keys(b.domains || {}), skippedLegacy: b.skipped_legacy_keys || [], failed: b.failed_keys || [],
+        copiedPaths: (b.new_storage && b.new_storage.copied_paths) || [], items_count,
+      };
+      await env.DB.prepare("UPDATE artichoke_migrations SET details_json = ? WHERE user_id = ?").bind(JSON.stringify(details), id).run();
+    } catch { /* the migration itself already succeeded */ }
+    return jsonResponse({ ok: true, migrated: true, migrated_at: b.migrated_at, domains_count, items_count, skipped_count, failed_count, copied_count });
+  }
+
   async function handleData(env, body) {
     const id = normalizeUserId(body.id);
     const tokenId = String(body.token_id || "");
@@ -624,6 +685,7 @@ export function createArtichokeExtension() {
         case "/v1/artichoke/register": return await handleRegister(env, body);
         case "/v1/artichoke/store-token-hash": return await handleStoreTokenHash(env, body);
         case "/v1/artichoke/data": return await handleData(env, body);
+        case "/v1/artichoke/migrate": return await handleAutoMigrate(env, body);
         case "/v1/artichoke/revoke": return await handleRevoke(env, body);
         default: throw new ExtError(404, "not_found", "Endpoint not found.");
       }

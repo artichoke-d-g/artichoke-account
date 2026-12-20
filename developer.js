@@ -445,6 +445,8 @@ function init() {
     const stale = client.loadCredentials();
     if (stale) client.clearCredentials();
     showLoginView();
+    // No local credentials: a valid central SSO session signs in without any input.
+    client.trySilentSSO().then((res) => { if (res && res.ok) showDashboardView(); }).catch(() => {});
   }
 }
 

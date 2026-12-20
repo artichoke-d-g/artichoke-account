@@ -29,7 +29,15 @@ export const MAX_SYNC_RETRIES = 3;                   // up to 3 retries (4 attem
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const SERIES_FETCH_TIMEOUT_MS = 10 * 1000;
 
-const nowMs = () => Date.now();
+// Central single sign-on: an HttpOnly cookie on the Worker origin points at an `sso_sessions` row.
+// The cookie value is a random secret (never a token, decrypt key or password); the DB stores only
+// its SHA-256. With a valid cookie any Artichoke/Sentaro/(future SK) page can obtain a fresh
+// token_id + decrypt_key for the same account without asking for anything again — the decrypt key
+// is returned once and kept on that device only, exactly like a normal login.
+export const SSO_COOKIE_NAME = "artichoke_sso";
+const SSO_VALUE_RE = /^sso1\.[A-Za-z0-9_-]{43}$/;
+
+export const nowMs = () => Date.now();
 
 // ---------------------------------------------------------------------------
 // DB helpers
@@ -62,6 +70,115 @@ async function audit(env, event, fields = {}) {
 
 function failedSeriesList(rec) {
   return safeJsonParse(rec?.failed_series || "[]", []) || [];
+}
+
+// ---------------------------------------------------------------------------
+// Central SSO session cookie helpers
+// ---------------------------------------------------------------------------
+
+function readCookie(request, name) {
+  const header = request.headers.get("Cookie") || "";
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  }
+  return null;
+}
+
+function ssoCookieHeader(rawValue, maxAgeSeconds) {
+  const maxAge = Math.max(0, Math.floor(Number(maxAgeSeconds) || 0));
+  return `${SSO_COOKIE_NAME}=${rawValue}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${maxAge}`;
+}
+
+function clearSsoCookieHeader() {
+  return `${SSO_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0`;
+}
+
+async function createSsoSession(env, { userId, seriesId, tokenId, expiresAt }) {
+  const now = nowMs();
+  const sessionId = genId("sso");
+  const rawValue = "sso1." + bytesToBase64Url(randomBytes(32));
+  const secretHash = await sha256Hex(rawValue);
+  await env.DB.prepare(
+    "INSERT INTO sso_sessions (session_id, user_id, series_id, token_id, secret_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?)"
+  ).bind(sessionId, userId, seriesId, tokenId, secretHash, now, expiresAt).run();
+  return { sessionId, rawValue, expiresAt };
+}
+
+async function loadSsoSession(env, request) {
+  const rawValue = readCookie(request, SSO_COOKIE_NAME);
+  if (!rawValue || !SSO_VALUE_RE.test(rawValue)) return null;
+  const secretHash = await sha256Hex(rawValue);
+  const session = await env.DB.prepare("SELECT * FROM sso_sessions WHERE secret_hash = ? LIMIT 1").bind(secretHash).first();
+  if (!session) return null;
+  return { session, rawValue };
+}
+
+// A cookie session is usable only while it is not revoked/expired AND the login token it points at
+// (the anchor token; renewals keep the pointer up to date) is still an active, unexpired token.
+async function resolveSsoSession(env, request) {
+  const loaded = await loadSsoSession(env, request);
+  if (!loaded) return null;
+  const { session, rawValue } = loaded;
+  const now = nowMs();
+  if (session.revoked_at || now >= session.expires_at) return null;
+  const token = await getToken(env, session.token_id);
+  if (!token || token.user_id !== session.user_id || token.series_id !== session.series_id) return null;
+  if (token.status !== "active" || now >= token.expires_at) return null;
+  return { session, token, rawValue };
+}
+
+// Sessions connected to a logout: the cookie's session, the session anchored at this token, or the
+// session that originally issued this token through SSO.
+async function collectSsoSessionsForLogout(env, { tokenId = null, cookieSession = null }) {
+  const found = new Map();
+  const add = (row) => { if (row && !found.has(row.session_id)) found.set(row.session_id, row); };
+  add(cookieSession);
+  if (tokenId) {
+    const anchored = await env.DB.prepare("SELECT * FROM sso_sessions WHERE token_id = ?").bind(tokenId).all();
+    for (const r of anchored.results || []) add(r);
+    const issued = await env.DB.prepare("SELECT session_id FROM sso_issued_tokens WHERE token_id = ? LIMIT 1").bind(tokenId).first();
+    if (issued) add(await env.DB.prepare("SELECT * FROM sso_sessions WHERE session_id = ? LIMIT 1").bind(issued.session_id).first());
+  }
+  return [...found.values()];
+}
+
+// Every token minted through SSO for these sessions, plus the anchor tokens (excluding the token
+// that is already being revoked as the presented logout token).
+async function collectSsoLinkedTokenIds(env, sessions, excludeTokenId) {
+  const ids = new Set();
+  for (const session of sessions) {
+    if (session.token_id && session.token_id !== excludeTokenId) ids.add(session.token_id);
+    const issued = await env.DB.prepare("SELECT token_id FROM sso_issued_tokens WHERE session_id = ?").bind(session.session_id).all();
+    for (const r of issued.results || []) if (r.token_id && r.token_id !== excludeTokenId) ids.add(r.token_id);
+  }
+  return [...ids];
+}
+
+// Revoke the SSO sessions themselves and return how many were active.
+async function revokeSsoSessions(env, sessions, reason) {
+  const now = nowMs();
+  let count = 0;
+  for (const session of sessions) {
+    if (session.revoked_at) continue;
+    await env.DB.prepare("UPDATE sso_sessions SET revoked_at = ?, revoked_reason = ? WHERE session_id = ? AND revoked_at IS NULL").bind(now, reason, session.session_id).run();
+    count++;
+  }
+  return count;
+}
+
+// Keep the browser's SSO cookie lifetime aligned with a renewed/reissued anchor token.
+async function refreshSsoCookie(env, request, response, { userId, tokenId }) {
+  const loaded = await loadSsoSession(env, request);
+  if (!loaded) return;
+  const s = loaded.session;
+  const now = nowMs();
+  if (s.revoked_at || s.user_id !== userId || s.token_id !== tokenId || s.expires_at <= now) return;
+  response.headers.append("Set-Cookie", ssoCookieHeader(loaded.rawValue, Math.floor((s.expires_at - now) / 1000)));
 }
 
 // ---------------------------------------------------------------------------
@@ -326,9 +443,53 @@ async function verifyPasskeyForLogin(env, { id, seriesId, passkey }) {
   return { credentialId, userVerified: result.userVerified, seriesId: pk.series_id || seriesId || "" };
 }
 
+// ---------------------------------------------------------------------------
+// Automatic 0F8 data migration at login (password logins only)
+// ---------------------------------------------------------------------------
+
+// The series answers the HMAC-signed POST /v1/artichoke/migrate with counts only (never the
+// decrypted payloads). Build the small metadata block that is safe to return to the client.
+function migrationMetaFromSeries(body) {
+  if (!body || typeof body !== "object") return null;
+  if (body.migrated === true) {
+    return {
+      attempted: true, status: "migrated", migrated: true,
+      domains_count: Number(body.domains_count) || 0, items_count: Number(body.items_count) || 0,
+      skipped: Number(body.skipped_count) || 0, failed: Number(body.failed_count) || 0,
+    };
+  }
+  if (body.already === true) {
+    return { attempted: true, status: "already", migrated: false, already: true, domains_count: Number(body.domains_count) || 0, items_count: Number(body.items_count) || 0 };
+  }
+  if (body.empty === true) return { attempted: true, status: "empty", migrated: false, empty: true };
+  return null;
+}
+
+// Runs the series' own migration with the password that was just verified for this login. Any
+// failure is recorded but never stops the login; a series without the extension (404) is ignored.
+async function attemptAutoMigration(env, series, { id, password, tokenId }) {
+  let res;
+  try {
+    res = await callSeriesOnce(env, series, "POST", "/v1/artichoke/migrate", { id, password });
+  } catch (e) {
+    await audit(env, "migration.auto_failed", { user_id: id, token_id: tokenId, detail: { series_id: series.series_id, reason: "series_unreachable" } });
+    return { attempted: true, status: "failed" };
+  }
+  if (res.status === 404 || res.status === 405) return null; // this series has no 0F8-style migration
+  const meta = res.status >= 200 && res.status < 300 && res.json && res.json.ok === true ? migrationMetaFromSeries(res.json) : null;
+  if (meta) {
+    if (meta.status === "migrated") {
+      await audit(env, "migration.auto", { user_id: id, token_id: tokenId, detail: { series_id: series.series_id, domains_count: meta.domains_count, items_count: meta.items_count, skipped: meta.skipped, failed: meta.failed } });
+    }
+    return meta;
+  }
+  await audit(env, "migration.auto_failed", { user_id: id, token_id: tokenId, detail: { series_id: series.series_id, status: res.status, code: res.json?.error?.code || null } });
+  return { attempted: true, status: "failed" };
+}
+
 // The account-management screen is common to every series: when the caller does not name a
 // series (series_id omitted / empty), the central Worker finds the owning series itself.
-async function handleLogin(request, env) {
+async function handleLogin(request, env, opts = {}) {
   const body = await readJsonBody(request);
   const requestedSeriesId = typeof body.series_id === "string" ? body.series_id.trim() : "";
   const explicitSeries = requestedSeriesId ? await getSeries(env, requestedSeriesId) : null;
@@ -457,7 +618,26 @@ async function handleLogin(request, env) {
     tokenId, decryptKey, userId: id, seriesId, loginMode: mode, issuedAt: now,
     expiresAt: now + TOKEN_TTL_MS, renewAfter: now + RENEW_AFTER_MS, syncStatus, failed, results,
   };
-  return jsonResponse(buildIssuedResponse(minted, { login_mode: mode }));
+
+  // Automatic migration: the password was verified by the owning series for this very login, so
+  // the series can decrypt the account's existing 0F8 data and mirror it into artichoke_storage
+  // without asking the user to type anything again. Failure never blocks the login.
+  let migration = null;
+  if (opts.autoMigrate !== false && (mode === "password" || mode === "both") && typeof password === "string" && password.length > 0) {
+    migration = await attemptAutoMigration(env, series, { id, password, tokenId });
+  }
+
+  // Central SSO session: an HttpOnly cookie on the Worker origin lets other Artichoke pages
+  // (Sentaro, future SK) sign in without asking for anything again. Only the cookie secret's
+  // SHA-256 is stored; the cookie itself never holds a decrypt key or raw token.
+  let sso = null;
+  if (opts.createSso !== false) {
+    sso = await createSsoSession(env, { userId: id, seriesId, tokenId: minted.tokenId, expiresAt: minted.expiresAt });
+  }
+
+  const response = jsonResponse(buildIssuedResponse(minted, { login_mode: mode, ...(migration ? { migration } : {}) }));
+  if (sso) response.headers.append("Set-Cookie", ssoCookieHeader(sso.rawValue, Math.floor((sso.expiresAt - nowMs()) / 1000)));
+  return response;
 }
 
 // ---------------------------------------------------------------------------
@@ -519,9 +699,13 @@ async function handleRegister(request, env) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ series_id: seriesId, id, password, mode: "password" }),
   });
-  const loginResponse = await handleLogin(loginRequest, env);
+  const loginResponse = await handleLogin(loginRequest, env, { createSso: false, autoMigrate: false });
   const issued = await loginResponse.json();
-  return jsonResponse({ ...issued, registered: true }, 201);
+  // A brand-new account gets its central SSO session right away (same HttpOnly cookie as a login).
+  const sso = await createSsoSession(env, { userId: issued.id, seriesId: issued.series_id, tokenId: issued.token_id, expiresAt: issued.expires_at });
+  const response = jsonResponse({ ...issued, registered: true }, 201);
+  response.headers.append("Set-Cookie", ssoCookieHeader(sso.rawValue, Math.floor((sso.expiresAt - nowMs()) / 1000)));
+  return response;
 }
 
 // ---------------------------------------------------------------------------
@@ -554,11 +738,16 @@ async function handleRenew(request, env) {
       await env.DB.prepare("UPDATE tokens SET superseded_by = ? WHERE token_id = ?").bind(minted.tokenId, rec.token_id).run();
       await env.DB.prepare("UPDATE token_retries SET issued_token_id = ?, issued_count = issued_count + 1 WHERE old_token_id = ? AND renewal_request_id = ?")
         .bind(minted.tokenId, rec.token_id, renewalRequestId).run();
+      // A cookie SSO session anchored at the old token (or at the token this retry just replaced) follows the new token.
+      await env.DB.prepare("UPDATE sso_sessions SET token_id = ?, expires_at = ? WHERE token_id IN (?, ?) AND revoked_at IS NULL")
+        .bind(minted.tokenId, minted.expiresAt, rec.token_id, prevNewId || "").run();
       await audit(env, "token.renew.retry", { user_id: id, token_id: minted.tokenId, detail: { old_token_id: rec.token_id, replaced_pending_token_id: prevNewId } });
-      return jsonResponse(buildIssuedResponse(minted, {
+      const retryResponse = jsonResponse(buildIssuedResponse(minted, {
         renewed: true, retried: true, previous_token_id: rec.token_id, replaced_pending_token_id: prevNewId,
         retry_window_ms: Math.max(0, rec.retry_until - now),
       }));
+      await refreshSsoCookie(env, request, retryResponse, { userId: id, tokenId: minted.tokenId });
+      return retryResponse;
     }
     throw new ApiError(401, "token_revoked", "Token has been revoked.");
   }
@@ -586,11 +775,16 @@ async function handleRenew(request, env) {
 
   // Ask every series to drop the old hash as well (best-effort; Artichoke itself refuses the old token regardless).
   const oldHashResults = await revokeHashOnSeries(env, rec, { action: "revoke" });
+  // The SSO cookie session anchored at this token follows the renewal and keeps the new lifetime.
+  await env.DB.prepare("UPDATE sso_sessions SET token_id = ?, expires_at = ? WHERE token_id = ? AND revoked_at IS NULL")
+    .bind(minted.tokenId, minted.expiresAt, rec.token_id).run();
   await audit(env, "token.renew", { user_id: id, token_id: minted.tokenId, detail: { old_token_id: rec.token_id } });
-  return jsonResponse(buildIssuedResponse(minted, {
+  const renewResponse = jsonResponse(buildIssuedResponse(minted, {
     renewed: true, previous_token_id: rec.token_id, retry_window_ms: RETRY_WINDOW_MS,
     old_token_revocation: oldHashResults.map((r) => ({ series_id: r.series_id, ok: r.ok })),
   }));
+  await refreshSsoCookie(env, request, renewResponse, { userId: id, tokenId: minted.tokenId });
+  return renewResponse;
 }
 
 // ---------------------------------------------------------------------------
@@ -605,6 +799,9 @@ async function handleReissue(request, env) {
   await env.DB.prepare("UPDATE tokens SET status='revoked', revoked_at=?, revoke_reason='reissued', superseded_by=?, retry_until=NULL WHERE token_id=?")
     .bind(nowMs(), minted.tokenId, rec.token_id).run();
   await revokeHashOnSeries(env, rec, { action: "revoke" });
+  // A cookie SSO session anchored at the old token follows the reissued token.
+  await env.DB.prepare("UPDATE sso_sessions SET token_id = ?, expires_at = ? WHERE token_id = ? AND revoked_at IS NULL")
+    .bind(minted.tokenId, minted.expiresAt, rec.token_id).run();
 
   let recoveryCompleted = false;
   if (minted.failed.length === 0) {
@@ -619,9 +816,11 @@ async function handleReissue(request, env) {
     }
   }
   await audit(env, "token.reissue", { user_id: rec.user_id, token_id: minted.tokenId, detail: { old_token_id: rec.token_id, recovery_completed: recoveryCompleted } });
-  return jsonResponse(buildIssuedResponse(minted, {
+  const reissueResponse = jsonResponse(buildIssuedResponse(minted, {
     reissued: true, previous_token_id: rec.token_id, recovery_completed: recoveryCompleted,
   }));
+  await refreshSsoCookie(env, request, reissueResponse, { userId: rec.user_id, tokenId: minted.tokenId });
+  return reissueResponse;
 }
 
 // ---------------------------------------------------------------------------
@@ -726,16 +925,28 @@ async function handleLogout(request, env) {
   const body = await readJsonBody(request);
   const id = normalizeUserId(body.id);
   const rec = typeof body.token_id === "string" && body.token_id ? await getToken(env, body.token_id) : null;
+  const cookieLoaded = await loadSsoSession(env, request);
+  const cookieSession = cookieLoaded && cookieLoaded.session && cookieLoaded.session.user_id === id ? cookieLoaded.session : null;
+  const withClearedCookie = (response) => {
+    response.headers.append("Set-Cookie", clearSsoCookieHeader());
+    return response;
+  };
+
   if (!rec || rec.user_id !== id) {
     // Unknown / already-purged token: nothing left on the server, client-only completion.
-    return jsonResponse({ ok: true, logged_out: true, already_invalid: true, client_only: true });
+    // Any central SSO session this browser still points at is revoked as well.
+    const sessions = await collectSsoSessionsForLogout(env, { tokenId: rec && rec.user_id === id ? rec.token_id : null, cookieSession });
+    const revokedSessions = await revokeSsoSessions(env, sessions, "logout");
+    return withClearedCookie(jsonResponse({ ok: true, logged_out: true, already_invalid: true, client_only: true, ...(revokedSessions ? { sso_sessions_revoked: revokedSessions } : {}) }));
   }
   const now = nowMs();
   if (rec.status === "revoked" || rec.status === "rejected" || rec.status === "expired" || now >= rec.expires_at) {
     if (rec.status === "active" && now >= rec.expires_at) {
       await env.DB.prepare("UPDATE tokens SET status='expired' WHERE token_id=?").bind(rec.token_id).run();
     }
-    return jsonResponse({ ok: true, logged_out: true, already_invalid: true, client_only: true, reason: rec.status === "revoked" ? rec.revoke_reason : rec.status });
+    const sessions = await collectSsoSessionsForLogout(env, { tokenId: rec.token_id, cookieSession });
+    const revokedSessions = await revokeSsoSessions(env, sessions, "logout");
+    return withClearedCookie(jsonResponse({ ok: true, logged_out: true, already_invalid: true, client_only: true, reason: rec.status === "revoked" ? rec.revoke_reason : rec.status, ...(revokedSessions ? { sso_sessions_revoked: revokedSessions } : {}) }));
   }
   // Step 1: authenticate with ID, token_id and decrypt_key.
   const rawToken = await decryptTokenRecord(rec, body.decrypt_key);
@@ -747,15 +958,36 @@ async function handleLogout(request, env) {
   // Step 3: after confirming results, delete/invalidate on the Artichoke side as well (ciphertext erased).
   await env.DB.prepare("UPDATE tokens SET status='revoked', revoked_at=?, revoke_reason='logout', token_ciphertext=NULL, retry_until=NULL WHERE token_id=?")
     .bind(now, rec.token_id).run();
-  await audit(env, "logout", { user_id: id, token_id: rec.token_id, detail: { series: results.map((r) => ({ series_id: r.series_id, ok: r.ok })) } });
+
+  // Central SSO: revoke the cookie session(s) behind this login and the tokens minted through
+  // them on other origins (plus the anchor token), so no other origin keeps a silent SSO login.
+  const sessions = await collectSsoSessionsForLogout(env, { tokenId: rec.token_id, cookieSession });
+  const linkedTokenIds = await collectSsoLinkedTokenIds(env, sessions, rec.token_id);
+  const linkedResults = [];
+  for (const linkedId of linkedTokenIds) {
+    const linkedRec = await getToken(env, linkedId);
+    if (!linkedRec) continue;
+    if (linkedRec.status === "active" || linkedRec.status === "pending") {
+      const linkedRevokes = await revokeHashOnSeries(env, linkedRec, { action: "revoke" });
+      linkedResults.push(...linkedRevokes);
+      await revokeTokenRow(env, linkedId, "logout", now);
+      await env.DB.prepare("UPDATE tokens SET token_ciphertext=NULL WHERE token_id=?").bind(linkedId).run();
+    }
+  }
+  const revokedSessions = await revokeSsoSessions(env, sessions, "logout");
+  await audit(env, "logout", { user_id: id, token_id: rec.token_id, detail: { series: results.map((r) => ({ series_id: r.series_id, ok: r.ok })), sso_sessions_revoked: revokedSessions, sso_linked_tokens_revoked: linkedTokenIds.length } });
 
   // Step 4: notify the client of completion.
-  const allOk = results.every((r) => r.ok);
-  return jsonResponse({
+  const allResults = [...results, ...linkedResults];
+  const allOk = allResults.every((r) => r.ok);
+  const response = jsonResponse({
     ok: true, logged_out: true, already_invalid: false, client_only: false,
     all_series_revoked: allOk,
     series_results: results.map((r) => ({ series_id: r.series_id, ok: r.ok, attempts: r.attempts })),
+    ...(revokedSessions ? { sso_sessions_revoked: revokedSessions } : {}),
+    ...(linkedTokenIds.length ? { sso_linked_tokens_revoked: linkedTokenIds.length } : {}),
   });
+  return withClearedCookie(response);
 }
 
 // ---------------------------------------------------------------------------
@@ -918,23 +1150,27 @@ function escapeHtmlAttr(value) {
 }
 
 // The Worker-hosted login page only talks to its own origin (/v1/auth/*), so its CSP allows
-// connect-src 'self' while everything else stays locked down like the logout page.
+// connect-src 'self' while everything else stays locked down like the logout page. The only frame
+// it may embed is the canonical-origin passkey relay page (https://artichoke-d-g.github.io).
+const PASSKEY_RELAY_ORIGIN = "https://artichoke-d-g.github.io";
+
 function renderLoginHtml(env) {
   return LOGIN_HTML.replace("__ALLOWED_ORIGINS__", escapeHtmlAttr(getAllowedOrigins(env).join(" ")));
 }
 
-function cspFor(env, { connect = false } = {}) {
+function cspFor(env, { connect = false, relay = false } = {}) {
   const origins = getAllowedOrigins(env).join(" ");
-  return `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'none'; connect-src ${connect ? "'self'" : "'none'"}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' ${origins}`;
+  const frameSrc = relay ? PASSKEY_RELAY_ORIGIN : "'none'";
+  return `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'none'; connect-src ${connect ? "'self'" : "'none'"}; frame-src ${frameSrc}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' ${origins}`;
 }
 
-function htmlResponse(html, env, { connect = false, extraHeaders = {} } = {}) {
+function htmlResponse(html, env, { connect = false, relay = false, extraHeaders = {} } = {}) {
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": cspFor(env, { connect }),
+    "Content-Security-Policy": cspFor(env, { connect, relay }),
     ...extraHeaders,
   });
   return new Response(html, { status: 200, headers });
@@ -957,6 +1193,9 @@ function withCors(response, request, env) {
   if (origin && isOriginAllowed(env, origin)) {
     response.headers.set("Access-Control-Allow-Origin", origin);
     response.headers.append("Vary", "Origin");
+    // Credentialed requests (cookies) are allowed only for the explicitly listed origins.
+    // The central SSO cookie needs this so SDK pages on those origins can call /v1/sso/issue.
+    response.headers.set("Access-Control-Allow-Credentials", "true");
     response.headers.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Artichoke-Requested-With");
     response.headers.set("Access-Control-Max-Age", "600");
@@ -964,12 +1203,76 @@ function withCors(response, request, env) {
   return response;
 }
 
+// ---------------------------------------------------------------------------
+// Central SSO endpoints (cookie: artichoke_sso)
+// ---------------------------------------------------------------------------
+
+// GET /v1/sso/session — is this browser's central SSO cookie usable right now?
+async function handleSsoSession(request, env) {
+  const resolved = await resolveSsoSession(env, request);
+  if (!resolved) return jsonResponse({ ok: true, authenticated: false });
+  return jsonResponse({
+    ok: true, authenticated: true, id: resolved.session.user_id, series_id: resolved.session.series_id,
+    expires_at: resolved.session.expires_at,
+  });
+}
+
+// POST /v1/sso/issue — no extra input: verifies the HttpOnly SSO cookie, confirms the anchor token
+// is still active, then mints a new token for the same account/series. The decrypt key is returned
+// once to this device and stored only encrypted (same rule as a normal login).
+async function handleSsoIssue(request, env) {
+  const resolved = await resolveSsoSession(env, request);
+  if (!resolved) throw new ApiError(401, "sso_session_invalid", "No active single sign-on session was found.");
+  const { session, token, rawValue } = resolved;
+  const minted = await mintAndSync(env, {
+    id: session.user_id, seriesId: session.series_id, createdBy: "sso", loginMode: token.login_mode || "password",
+  });
+  const now = nowMs();
+  await env.DB.prepare("INSERT OR REPLACE INTO sso_issued_tokens (token_id, session_id, created_at) VALUES (?,?,?)")
+    .bind(minted.tokenId, session.session_id, now).run();
+  await env.DB.prepare("UPDATE sso_sessions SET last_used_at = ? WHERE session_id = ?").bind(now, session.session_id).run();
+  await audit(env, "sso.issue", { user_id: session.user_id, token_id: minted.tokenId, detail: { session_id: session.session_id, anchor_token_id: session.token_id } });
+  const res = jsonResponse(buildIssuedResponse(minted, { sso: true, sso_session_expires_at: session.expires_at }));
+  res.headers.append("Set-Cookie", ssoCookieHeader(rawValue, Math.floor((session.expires_at - now) / 1000)));
+  return res;
+}
+
+// POST /v1/artichoke/migrate — authenticated client trigger for the series' 0F8 data migration
+// (password or data_access_key supplied by the caller). The login flow already runs the same
+// migration automatically for password logins; this endpoint covers explicit requests.
+async function handleClientMigrate(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const series = await getSeries(env, rec.series_id);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const payload = { id: rec.user_id };
+  if (typeof body.password === "string" && body.password.length > 0) payload.password = body.password;
+  else if (typeof body.data_access_key === "string" && body.data_access_key.length > 0) payload.data_access_key = body.data_access_key;
+  else throw new ApiError(400, "credentials_required", "password or data_access_key is required to migrate.");
+  if (body.force === true) payload.force = true;
+  let res;
+  try {
+    res = await callSeriesOnce(env, series, "POST", "/v1/artichoke/migrate", payload);
+  } catch (e) {
+    throw new ApiError(502, "series_unavailable", "The series server could not be reached for migration.");
+  }
+  if (!(res.status >= 200 && res.status < 300 && res.json && res.json.ok === true)) {
+    const code = res.json?.error?.code || (res.status === 404 ? "migration_not_supported" : "migration_failed");
+    const message = res.json?.error?.message || "Migration failed.";
+    const status = res.status === 401 || res.status === 403 || res.status === 400 ? res.status : 502;
+    throw new ApiError(status, code, message);
+  }
+  const meta = migrationMetaFromSeries(res.json) || { attempted: true, status: "unchanged" };
+  await audit(env, "migration.requested", { user_id: rec.user_id, token_id: rec.token_id, detail: { series_id: series.series_id, status: meta.status, domains_count: meta.domains_count ?? null } });
+  return jsonResponse({ ok: true, ...meta, migration: meta });
+}
+
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const method = request.method.toUpperCase();
 
-  if (method === "GET" && (path === "/login" || path === "/ui/login")) return htmlResponse(renderLoginHtml(env), env, { connect: true });
+  if (method === "GET" && (path === "/login" || path === "/ui/login")) return htmlResponse(renderLoginHtml(env), env, { connect: true, relay: true });
   if (method === "GET" && path === "/login.js") return jsResponse(LOGIN_JS);
   if (method === "GET" && (path === "/logout.html" || path === "/logout")) return htmlResponse(LOGOUT_HTML, env);
   if (method === "GET" && path === "/logout.js") return jsResponse(LOGOUT_JS);
@@ -990,6 +1293,9 @@ async function route(request, env, ctx) {
   if (method === "POST" && path === "/v1/auth/login") return handleLogin(request, env);
   if (method === "POST" && path === "/v1/auth/register") return handleRegister(request, env);
   if (method === "POST" && path === "/v1/auth/logout") return handleLogout(request, env);
+  if (method === "POST" && path === "/v1/sso/issue") return handleSsoIssue(request, env);
+  if (method === "GET" && path === "/v1/sso/session") return handleSsoSession(request, env);
+  if (method === "POST" && path === "/v1/artichoke/migrate") return handleClientMigrate(request, env);
   if (method === "POST" && path === "/v1/token/renew") return handleRenew(request, env);
   if (method === "POST" && path === "/v1/token/reissue") return handleReissue(request, env);
   if (method === "POST" && path === "/v1/data") return handleData(request, env, ctx);

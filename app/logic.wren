@@ -21,7 +21,6 @@ class App {
     UI.hide("passkeyList")
     UI.set("gateStatus", "")
     UI.set("passkeyStatus", "")
-    UI.set("migrateStatus", "")
     UI.set("securityStatus", "")
   }
 
@@ -116,7 +115,6 @@ class App {
 
   sessionExpired(message) {
     UI.set("passkeyStatus", "")
-    UI.set("migrateStatus", "")
     UI.set("securityStatus", "")
     showGate(message)
   }
@@ -132,7 +130,6 @@ class App {
       loadPasskeys()
     } else if (name == "privacy") {
       UI.show("viewPrivacy")
-      UI.set("migrateStatus", "")
     } else {
       UI.show("viewHome")
     }
@@ -189,7 +186,6 @@ class App {
       return
     }
     UI.set("passkeyStatus", "")
-    UI.set("migrateStatus", "")
     UI.set("securityStatus", "")
     enterSession(m)
   }
@@ -269,53 +265,11 @@ class App {
   }
 
   // ------------------------------------------------------------------
-  // 0F8 データの引き継ぎ
+  // Sentaro の引き継ぎページ（0F8 データはログイン時に自動で引き継がれる）
   // ------------------------------------------------------------------
 
-  migrate() {
-    if (_busy || !_logged) return
-    if (UI.get("migratePassword").count == 0) {
-      UI.set("migrateStatus", "パスワードを入力してください。")
-      return
-    }
-    _busy = true
-    UI.set("migrateStatus", "引き継いでいます…")
-    bridgeCall("migrate", "", "onMigrateResult", "onMigrateError")
-  }
-
-  onMigrateError(message) {
-    _busy = false
-    if (_logged) UI.set("migrateStatus", App.networkText())
-  }
-
-  onMigrateResult(body) {
-    _busy = false
-    var lines = App.linesOf(body)
-    if (lines[0] != "ok") {
-      var m0 = App.kvOf(lines)
-      if (m0["auth"] == "1") {
-        sessionExpired(App.failMessage(lines))
-      } else {
-        UI.set("migrateStatus", App.failMessage(lines))
-      }
-      return
-    }
-    var m = App.kvOf(lines)
-    UI.set("migratePassword", "")
-    var copied = Num.fromString(m.containsKey("copied") ? m["copied"] : "0")
-    var failed = Num.fromString(m.containsKey("failed") ? m["failed"] : "0")
-    if (copied == null) copied = 0
-    if (failed == null) failed = 0
-    var message = "引き継ぎが完了しました。"
-    if (copied > 0) {
-      message = message + copied.toString + " 件のデータを新しい保存先に移しました。"
-    } else {
-      message = message + "新しく引き継ぐデータはありませんでした。"
-    }
-    if (failed > 0) {
-      message = message + "（" + failed.toString + " 件は引き継げませんでした）"
-    }
-    UI.set("migrateStatus", message)
+  openMigratePage() {
+    Location.open("https://search3958.github.io/accounts/migrate.html", true)
   }
 
   // ------------------------------------------------------------------
@@ -349,7 +303,6 @@ class App {
     var m = App.kvOf(lines)
     if (m["cancelled"] == "1") return
     UI.set("passkeyStatus", "")
-    UI.set("migrateStatus", "")
     UI.set("securityStatus", "")
     showGate("ログアウトしました。")
   }

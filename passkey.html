@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Artichoke Account — パスキー認証</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f8f8f9; color: #141C24; font-family: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  p { margin: 0; padding: 16px; font-size: 14px; line-height: 1.6; color: #5f6368; text-align: center; }
+</style>
+</head>
+<body>
+<p id="message">パスキー認証の中継ページです。</p>
+<script>
+// Artichoke Account — canonical-origin passkey relay (https://artichoke-d-g.github.io/artichoke-account/passkey.html)
+//
+// The Worker-hosted login screen (/login) runs on https://artichoke-account.artichoke-dg.workers.dev,
+// which is not the WebAuthn RP ID (artichoke-d-g.github.io). When the browser refuses the direct
+// navigator.credentials.get() call there (Related Origin Requests unavailable), the login screen
+// embeds this page in a hidden iframe, posts the publicKey options here, and this page performs
+// navigator.credentials.get() on the canonical origin — where the RP ID matches — and posts the
+// assertion back to the exact window/origin that asked. This page never sends anything anywhere
+// else and only answers the three Artichoke/Sentaro origins.
+(function () {
+  "use strict";
+  var ALLOWED_ORIGINS = [
+    "https://artichoke-account.artichoke-dg.workers.dev",
+    "https://artichoke-d-g.github.io",
+    "https://search3958.github.io"
+  ];
+  var messageEl = document.getElementById("message");
+  var replySource = null;
+  var replyOrigin = "";
+
+  function base64UrlToBytes(value) {
+    var padded = value + "=".repeat((4 - (value.length % 4)) % 4);
+    var binary = atob(padded.replace(/-/g, "+").replace(/_/g, "/"));
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function bytesToBase64Url(bytes) {
+    var binary = "";
+    for (var i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function respond(payload) {
+    if (!replySource || !replyOrigin) return;
+    payload.source = "artichoke-passkey-relay";
+    try { replySource.postMessage(payload, replyOrigin); } catch (e) { /* the requester window is gone */ }
+  }
+
+  function fail(requestId, err) {
+    respond({
+      type: "artichoke-passkey-error",
+      requestId: requestId,
+      name: (err && err.name) || "Error",
+      message: (err && err.message) || "パスキーで認証できませんでした。"
+    });
+  }
+
+  function handleRequest(requestId, options) {
+    if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.get) {
+      fail(requestId, { name: "NotSupportedError", message: "このブラウザではパスキーを使えません。" });
+      return;
+    }
+    var publicKey = Object.assign({}, options, {
+      challenge: base64UrlToBytes(options.challenge),
+      allowCredentials: (options.allowCredentials || []).map(function (c) {
+        return Object.assign({}, c, { id: base64UrlToBytes(c.id) });
+      })
+    });
+    if (messageEl) messageEl.textContent = "この端末のパスキーで確認しています…";
+    navigator.credentials.get({ publicKey: publicKey }).then(function (cred) {
+      var r = cred.response;
+      var assertion = {
+        credentialId: bytesToBase64Url(new Uint8Array(cred.rawId)),
+        authenticatorData: bytesToBase64Url(new Uint8Array(r.authenticatorData)),
+        clientDataJSON: bytesToBase64Url(new Uint8Array(r.clientDataJSON)),
+        signature: bytesToBase64Url(new Uint8Array(r.signature))
+      };
+      if (r.userHandle) assertion.userHandle = bytesToBase64Url(new Uint8Array(r.userHandle));
+      respond({ type: "artichoke-passkey-result", requestId: requestId, assertion: assertion });
+      if (messageEl) messageEl.textContent = "確認しました。元の画面に戻ります…";
+    }, function (err) {
+      fail(requestId, err);
+      if (messageEl) messageEl.textContent = "パスキーで認証できませんでした。";
+    });
+  }
+
+  window.addEventListener("message", function (ev) {
+    if (ALLOWED_ORIGINS.indexOf(ev.origin) === -1) return;
+    var data = ev.data;
+    if (!data || data.source !== "artichoke-login" || data.type !== "artichoke-passkey-request") return;
+    if (!ev.source || typeof data.requestId !== "string" || !data.options || typeof data.options.challenge !== "string") return;
+    // Only ever answer the window that sent the request, and only to its verified origin.
+    replySource = ev.source;
+    replyOrigin = ev.origin;
+    handleRequest(data.requestId, data.options);
+  });
+
+  function announce() {
+    var target = (window.parent && window.parent !== window) ? window.parent : window.opener;
+    if (target) target.postMessage({ source: "artichoke-passkey-relay", type: "artichoke-passkey-ready" }, "*");
+  }
+  announce();
+})();
+</script>
+</body>
+</html>

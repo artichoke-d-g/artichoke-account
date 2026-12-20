@@ -80,8 +80,10 @@
     }
   }
 
+  var isSilent = params.get("silent") === "1";
+  var forceForm = params.get("force") === "1";
   setMode((params.get("mode") || "password") === "passkey" ? "passkey" : "password");
-  setTab(params.get("tab") === "register" ? "register" : "login");
+  setTab(params.get("tab") === "register" && !isSilent ? "register" : "login");
 
   for (var t = 0; t < tabButtons.length; t++) {
     tabButtons[t].addEventListener("click", function (ev) {
@@ -132,7 +134,7 @@
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      credentials: "omit",
+      credentials: "same-origin",
       cache: "no-store"
     }).then(function (res) {
       return res.text().then(function (text) {
@@ -149,6 +151,72 @@
     });
   }
 
+  // Passkeys on the Worker-hosted login screen: the RP ID is artichoke-d-g.github.io while this
+  // page runs on the Worker origin. Related Origin Requests (/.well-known/webauthn) may allow the
+  // direct call; when the browser refuses it (SecurityError), the same request is handed to the
+  // relay page on the canonical origin (https://artichoke-d-g.github.io/artichoke-account/passkey.html),
+  // which calls navigator.credentials.get there and posts the assertion back.
+  var PASSKEY_RELAY_URL = "https://artichoke-d-g.github.io/artichoke-account/passkey.html";
+  var PASSKEY_RELAY_ORIGIN = "https://artichoke-d-g.github.io";
+
+  function assertionFromCredential(cred, challengeId) {
+    var r = cred.response;
+    var out = {
+      challenge_id: challengeId,
+      credentialId: bytesToBase64Url(new Uint8Array(cred.rawId)),
+      authenticatorData: bytesToBase64Url(new Uint8Array(r.authenticatorData)),
+      clientDataJSON: bytesToBase64Url(new Uint8Array(r.clientDataJSON)),
+      signature: bytesToBase64Url(new Uint8Array(r.signature))
+    };
+    if (r.userHandle) out.userHandle = bytesToBase64Url(new Uint8Array(r.userHandle));
+    return out;
+  }
+
+  function getAssertionViaRelay(opt) {
+    return new Promise(function (resolve, reject) {
+      if (!document.body) { reject(new Error("パスキーを開始できませんでした。")); return; }
+      var frame = document.createElement("iframe");
+      frame.setAttribute("title", "Artichoke passkey");
+      frame.setAttribute("allow", "publickey-credentials-get");
+      frame.style.cssText = "position:fixed;width:1px;height:1px;left:-10px;top:-10px;border:0;opacity:0";
+      var requestId = "pkr" + Date.now().toString(36) + Math.random().toString(36).slice(2);
+      var done = false;
+      var timer = null;
+      function cleanup() {
+        if (timer) clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        if (frame.parentNode) frame.parentNode.removeChild(frame);
+      }
+      function finish(fn, value) { if (done) return; done = true; cleanup(); fn(value); }
+      function onMessage(ev) {
+        if (done) return;
+        if (ev.origin !== PASSKEY_RELAY_ORIGIN) return;
+        if (!frame.contentWindow || ev.source !== frame.contentWindow) return;
+        var data = ev.data;
+        if (!data || data.source !== "artichoke-passkey-relay") return;
+        if (data.type === "artichoke-passkey-ready") {
+          frame.contentWindow.postMessage({ source: "artichoke-login", type: "artichoke-passkey-request", requestId: requestId, options: opt.options }, PASSKEY_RELAY_ORIGIN);
+        } else if (data.requestId === requestId && data.type === "artichoke-passkey-result") {
+          var assertion = data.assertion || {};
+          assertion.challenge_id = opt.challenge_id;
+          finish(resolve, assertion);
+        } else if (data.requestId === requestId && data.type === "artichoke-passkey-error") {
+          var err = new Error(data.message || "パスキーでログインできませんでした。");
+          err.name = data.name || "Error";
+          finish(reject, err);
+        }
+      }
+      window.addEventListener("message", onMessage);
+      timer = setTimeout(function () {
+        var err = new Error("パスキーの確認がタイムアウトしました。");
+        err.name = "TimeoutError";
+        finish(reject, err);
+      }, 120000);
+      frame.src = PASSKEY_RELAY_URL;
+      document.body.appendChild(frame);
+    });
+  }
+
   function getAssertion(id) {
     if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.get) {
       return Promise.reject(new Error("このブラウザではパスキーを使えません。"));
@@ -161,20 +229,25 @@
           return Object.assign({}, c, { id: base64UrlToBytes(c.id) });
         })
       });
-      return navigator.credentials.get({ publicKey: publicKey }).then(function (cred) {
-        var r = cred.response;
-        var out = {
-          challenge_id: opt.challenge_id,
-          credentialId: bytesToBase64Url(new Uint8Array(cred.rawId)),
-          authenticatorData: bytesToBase64Url(new Uint8Array(r.authenticatorData)),
-          clientDataJSON: bytesToBase64Url(new Uint8Array(r.clientDataJSON)),
-          signature: bytesToBase64Url(new Uint8Array(r.signature))
-        };
-        if (r.userHandle) out.userHandle = bytesToBase64Url(new Uint8Array(r.userHandle));
-        return out;
+      var direct;
+      try {
+        direct = navigator.credentials.get({ publicKey: publicKey });
+      } catch (syncErr) {
+        direct = Promise.reject(syncErr);
+      }
+      return Promise.resolve(direct).then(function (cred) {
+        return assertionFromCredential(cred, opt.challenge_id);
+      }, function (err) {
+        // RP ID mismatch (Related Origin Requests unavailable or origin not allowed): canonical-origin relay.
+        if (err && (err.name === "SecurityError" || /relying party ID/i.test(String(err.message || "")))) {
+          return getAssertionViaRelay(opt);
+        }
+        throw err;
       });
-    }, function (err) {
-      return Promise.reject(new Error(err && err.message ? err.message : "パスキーを開始できませんでした。"));
+    }).catch(function (err) {
+      if (err && err.name === "NotAllowedError") throw new Error("パスキーでの認証がキャンセルされたか、この端末にパスキーが登録されていません。");
+      if (err instanceof Error) throw err;
+      throw new Error(err && err.message ? err.message : "パスキーを開始できませんでした。");
     });
   }
 
@@ -207,6 +280,41 @@
     registerConfirmInput.disabled = next;
     for (var i = 0; i < modeButtons.length; i++) modeButtons[i].disabled = next;
     for (var j = 0; j < tabButtons.length; j++) tabButtons[j].disabled = next;
+  }
+
+  // Central SSO: the HttpOnly single sign-on cookie on the Worker origin is still valid, so the
+  // screen signs in immediately (no form) and hands the fresh credentials back to the opening
+  // page. ?force=1 always shows the normal form; the register tab is never bypassed.
+  function tryAutoSso() {
+    if (busy) return;
+    setBusy(true);
+    setStatus(statusEl, "ログイン情報を確認しています…", "");
+    fetch("/v1/sso/issue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      credentials: "same-origin",
+      cache: "no-store"
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var json = null;
+        try { json = text ? JSON.parse(text) : null; } catch (e) { json = null; }
+        if (!res.ok || !json || json.ok === false) throw new Error("sso_unavailable");
+        return json;
+      });
+    }).then(function (res) {
+      var creds = credentialsFromResponse(res);
+      var delivered = respond({ type: "artichoke-login-success", credentials: creds, sso: true });
+      if (delivered) {
+        setStatus(statusEl, "ログインしました。元の画面に戻ります…", "success");
+      } else {
+        setBusy(false);
+        setStatus(statusEl, "", "");
+      }
+    }).catch(function () {
+      setBusy(false);
+      setStatus(statusEl, "", "");
+    });
   }
 
   function onLoginSubmit(ev) {
@@ -300,6 +408,9 @@
   cancelBtn.addEventListener("click", cancelFlow);
   registerCancelBtn.addEventListener("click", cancelFlow);
 
+  if (hostMode && !forceForm && (isSilent || params.get("tab") !== "register")) {
+    tryAutoSso();
+  }
   if (!hostMode) {
     setStatus(statusEl, "この画面は Artichoke SDK から開くと、ログイン結果を元のアプリへ安全に返します。", "");
   }
