@@ -142,3 +142,18 @@ CREATE TABLE IF NOT EXISTS sso_issued_tokens (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sso_issued_session ON sso_issued_tokens(session_id);
+
+-- Short-lived single-use handoff codes for the top-level SSO check roundtrip (Safari/ITP safe).
+-- /v1/sso/check stores only the SHA-256 of the random code (never the code itself) together with
+-- the session it was issued for, the exact origin allowed to redeem it, and the CSRF state value.
+-- expires_at is created_at + 30s; used_at is set the moment /v1/sso/exchange redeems it.
+CREATE TABLE IF NOT EXISTS sso_handoff_codes (
+  code_hash TEXT PRIMARY KEY NOT NULL,
+  sso_session_id TEXT NOT NULL,
+  target_origin TEXT NOT NULL,
+  state TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_sso_handoff_session ON sso_handoff_codes(sso_session_id);

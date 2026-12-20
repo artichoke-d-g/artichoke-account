@@ -84,6 +84,16 @@ class App {
     var m = App.kvOf(lines)
     if (m["logged"] == "1") {
       enterSession(m)
+      return
+    }
+    // 他オリジンでのログアウトや失効で、端末のセッションが無くなった（または別のアカウントに切り替わった）。
+    // ログイン済みの画面からゲートへ戻す（タブ復帰時の同期で使う）。
+    var message = ""
+    if (m["message"] != null) message = m["message"]
+    if (_logged) {
+      sessionExpired(message)
+    } else if (message != "") {
+      UI.set("gateStatus", message)
     }
   }
 

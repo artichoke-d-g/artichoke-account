@@ -37,6 +37,17 @@ const SERIES_FETCH_TIMEOUT_MS = 10 * 1000;
 export const SSO_COOKIE_NAME = "artichoke_sso";
 const SSO_VALUE_RE = /^sso1\.[A-Za-z0-9_-]{43}$/;
 
+// Safari / ITP and other third-party-cookie blockers do not send the artichoke_sso cookie to a
+// background fetch() from another origin, so the fast /v1/sso/issue path fails there. The page
+// then performs ONE top-level navigation to the Worker origin (/v1/sso/check), where the cookie is
+// first-party and does arrive. The Worker never puts a token or decrypt key in that URL: it hands
+// back a random, single-use, 30-second handoff code in the URL fragment (#...). The page exchanges
+// that code at POST /v1/sso/exchange for a fresh token_id + decrypt_key. Only the SHA-256 of the
+// code is stored, and the code is bound to one target origin so another origin cannot redeem it.
+export const SSO_HANDOFF_TTL_MS = 30 * 1000;
+const SSO_HANDOFF_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
+const SSO_STATE_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
 export const nowMs = () => Date.now();
 
 // ---------------------------------------------------------------------------
@@ -87,6 +98,19 @@ function readCookie(request, name) {
     try { return decodeURIComponent(raw); } catch { return raw; }
   }
   return null;
+}
+
+function redirectResponse(location) {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: location,
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      Vary: "Cookie",
+    },
+  });
 }
 
 function ssoCookieHeader(rawValue, maxAgeSeconds) {
@@ -166,6 +190,10 @@ async function revokeSsoSessions(env, sessions, reason) {
   for (const session of sessions) {
     if (session.revoked_at) continue;
     await env.DB.prepare("UPDATE sso_sessions SET revoked_at = ?, revoked_reason = ? WHERE session_id = ? AND revoked_at IS NULL").bind(now, reason, session.session_id).run();
+    // Any handoff code still in flight for this session becomes unusable right away.
+    try {
+      await env.DB.prepare("UPDATE sso_handoff_codes SET used_at = ? WHERE sso_session_id = ? AND used_at IS NULL").bind(now, session.session_id).run();
+    } catch { /* table missing on older deployments: exchange re-checks the session anyway */ }
     count++;
   }
   return count;
@@ -1217,13 +1245,9 @@ async function handleSsoSession(request, env) {
   });
 }
 
-// POST /v1/sso/issue — no extra input: verifies the HttpOnly SSO cookie, confirms the anchor token
-// is still active, then mints a new token for the same account/series. The decrypt key is returned
-// once to this device and stored only encrypted (same rule as a normal login).
-async function handleSsoIssue(request, env) {
-  const resolved = await resolveSsoSession(env, request);
-  if (!resolved) throw new ApiError(401, "sso_session_invalid", "No active single sign-on session was found.");
-  const { session, token, rawValue } = resolved;
+// Mint a fresh token for an already-validated SSO session (shared by /v1/sso/issue and
+// /v1/sso/exchange). The decrypt key is returned to the caller once and never stored.
+async function issueSsoTokenForSession(env, { session, token, event, detail = {} }) {
   const minted = await mintAndSync(env, {
     id: session.user_id, seriesId: session.series_id, createdBy: "sso", loginMode: token.login_mode || "password",
   });
@@ -1231,10 +1255,120 @@ async function handleSsoIssue(request, env) {
   await env.DB.prepare("INSERT OR REPLACE INTO sso_issued_tokens (token_id, session_id, created_at) VALUES (?,?,?)")
     .bind(minted.tokenId, session.session_id, now).run();
   await env.DB.prepare("UPDATE sso_sessions SET last_used_at = ? WHERE session_id = ?").bind(now, session.session_id).run();
-  await audit(env, "sso.issue", { user_id: session.user_id, token_id: minted.tokenId, detail: { session_id: session.session_id, anchor_token_id: session.token_id } });
+  await audit(env, event, { user_id: session.user_id, token_id: minted.tokenId, detail: { session_id: session.session_id, anchor_token_id: session.token_id, ...detail } });
+  return { minted, now };
+}
+
+// POST /v1/sso/issue — no extra input: verifies the HttpOnly SSO cookie, confirms the anchor token
+// is still active, then mints a new token for the same account/series. The decrypt key is returned
+// once to this device and stored only encrypted (same rule as a normal login).
+async function handleSsoIssue(request, env) {
+  const resolved = await resolveSsoSession(env, request);
+  if (!resolved) throw new ApiError(401, "sso_session_invalid", "No active single sign-on session was found.");
+  const { session, token, rawValue } = resolved;
+  const { minted, now } = await issueSsoTokenForSession(env, { session, token, event: "sso.issue" });
   const res = jsonResponse(buildIssuedResponse(minted, { sso: true, sso_session_expires_at: session.expires_at }));
   res.headers.append("Set-Cookie", ssoCookieHeader(rawValue, Math.floor((session.expires_at - now) / 1000)));
   return res;
+}
+
+// The return_to of /v1/sso/check must be an HTTPS URL whose origin is EXACTLY one of
+// ALLOWED_ORIGINS — this is what prevents the endpoint from being used as an open redirect.
+function parseSsoReturnTo(env, raw) {
+  if (typeof raw !== "string" || !raw.trim()) throw new ApiError(400, "return_to_required", "return_to is required.");
+  let parsed;
+  try { parsed = new URL(raw.trim()); } catch { throw new ApiError(400, "invalid_return_to", "return_to must be an absolute URL."); }
+  if (parsed.protocol !== "https:") throw new ApiError(400, "invalid_return_to", "return_to must use HTTPS.");
+  if (parsed.username || parsed.password) throw new ApiError(400, "invalid_return_to", "return_to must not contain credentials.");
+  if (!isOriginAllowed(env, parsed.origin)) {
+    throw new ApiError(403, "return_to_origin_not_allowed", "return_to origin is not allowed.");
+  }
+  parsed.hash = ""; // the Worker always writes its own result fragment
+  return parsed;
+}
+
+function withResultFragment(baseUrl, fragment) {
+  const url = new URL(baseUrl.toString());
+  url.hash = fragment;
+  return url.toString();
+}
+
+// GET /v1/sso/check?return_to=<URL>&state=<state> — reached by a TOP-LEVEL navigation from the
+// page origin to the Worker origin. In Safari/ITP the third-party artichoke_sso cookie is not sent
+// to a background fetch(), but it IS sent to this first-party navigation. Result:
+//   cookie valid   -> 302 <return_to>#artichoke_sso_code=<single-use 30s code>&state=<state>
+//   no/expired SSO -> 302 <return_to>#artichoke_sso_none=1&state=<state>
+// The fragment never reaches a server log, and it carries only a random handoff code — never a
+// raw token, decrypt key or cookie value.
+async function handleSsoCheck(request, env, url) {
+  const returnTo = parseSsoReturnTo(env, url.searchParams.get("return_to"));
+  const state = url.searchParams.get("state") || "";
+  if (!SSO_STATE_RE.test(state)) {
+    throw new ApiError(400, "invalid_state", "state is required and must be 1-128 characters of [A-Za-z0-9_-].");
+  }
+  const now = nowMs();
+  const resolved = await resolveSsoSession(env, request);
+  if (!resolved) {
+    return redirectResponse(withResultFragment(returnTo, `artichoke_sso_none=1&state=${encodeURIComponent(state)}`));
+  }
+  const { session } = resolved;
+  const code = bytesToBase64Url(randomBytes(32));
+  const codeHash = await sha256Hex(code);
+  await env.DB.prepare(
+    "INSERT INTO sso_handoff_codes (code_hash, sso_session_id, target_origin, state, created_at, expires_at, used_at) VALUES (?,?,?,?,?,?,NULL)"
+  ).bind(codeHash, session.session_id, returnTo.origin.toLowerCase(), state, now, now + SSO_HANDOFF_TTL_MS).run();
+  // Opportunistic cleanup of codes that expired a while ago (recent ones are kept so a late retry
+  // still gets the precise "expired" answer).
+  try {
+    await env.DB.prepare("DELETE FROM sso_handoff_codes WHERE expires_at < ?").bind(now - 10 * 60 * 1000).run();
+  } catch { /* best effort */ }
+  return redirectResponse(withResultFragment(returnTo, `artichoke_sso_code=${code}&state=${encodeURIComponent(state)}`));
+}
+
+// POST /v1/sso/exchange { code } — called by the page that received the fragment. Only the exact
+// origin the code was issued for (target_origin === request Origin) may redeem it; the code is
+// single-use, must be < 30s old, and the SSO session behind it must still be valid (a logout
+// elsewhere revokes the session and therefore this exchange). Returns a fresh token_id + decrypt
+// key once, exactly like /v1/sso/issue.
+async function handleSsoExchange(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  const requestOrigin = origin.toLowerCase().replace(/\/+$/, "");
+  if (!requestOrigin || !isOriginAllowed(env, requestOrigin)) {
+    throw new ApiError(403, "origin_not_allowed", "Origin is not allowed.");
+  }
+  const body = await readJsonBody(request);
+  const code = typeof body.code === "string" ? body.code : "";
+  if (!SSO_HANDOFF_CODE_RE.test(code)) throw new ApiError(400, "invalid_code", "A valid handoff code is required.");
+  const codeHash = await sha256Hex(code);
+  const now = nowMs();
+  const row = await env.DB.prepare("SELECT * FROM sso_handoff_codes WHERE code_hash = ? LIMIT 1").bind(codeHash).first();
+  if (!row) throw new ApiError(401, "sso_code_invalid", "The sign-in code is invalid.");
+  if ((row.target_origin || "").toLowerCase() !== requestOrigin) {
+    throw new ApiError(403, "sso_code_origin_mismatch", "This sign-in code was issued for another origin.");
+  }
+  if (row.used_at) throw new ApiError(401, "sso_code_used", "The sign-in code has already been used.");
+  if (now >= row.expires_at) throw new ApiError(401, "sso_code_expired", "The sign-in code has expired.");
+  // The SSO session (and its anchor token) must still be active — e.g. logout elsewhere revokes it.
+  const session = await env.DB.prepare("SELECT * FROM sso_sessions WHERE session_id = ? LIMIT 1").bind(row.sso_session_id).first();
+  let token = null;
+  let sessionValid = false;
+  if (session && !session.revoked_at && now < session.expires_at) {
+    token = await getToken(env, session.token_id);
+    sessionValid = !!(token && token.user_id === session.user_id && token.series_id === session.series_id && token.status === "active" && now < token.expires_at);
+  }
+  if (!sessionValid) {
+    await env.DB.prepare("UPDATE sso_handoff_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL").bind(now, codeHash).run();
+    throw new ApiError(401, "sso_session_invalid", "No active single sign-on session was found.");
+  }
+  // Single use: consume atomically before minting anything.
+  const consumed = await env.DB.prepare("UPDATE sso_handoff_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL").bind(now, codeHash).run();
+  if (!consumed || !consumed.meta || consumed.meta.changes !== 1) {
+    throw new ApiError(401, "sso_code_used", "The sign-in code has already been used.");
+  }
+  const { minted } = await issueSsoTokenForSession(env, {
+    session, token, event: "sso.exchange", detail: { target_origin: requestOrigin },
+  });
+  return jsonResponse(buildIssuedResponse(minted, { sso: true, via: "handoff", sso_session_expires_at: session.expires_at }));
 }
 
 // POST /v1/artichoke/migrate — authenticated client trigger for the series' 0F8 data migration
@@ -1294,6 +1428,8 @@ async function route(request, env, ctx) {
   if (method === "POST" && path === "/v1/auth/register") return handleRegister(request, env);
   if (method === "POST" && path === "/v1/auth/logout") return handleLogout(request, env);
   if (method === "POST" && path === "/v1/sso/issue") return handleSsoIssue(request, env);
+  if (method === "GET" && path === "/v1/sso/check") return handleSsoCheck(request, env, url);
+  if (method === "POST" && path === "/v1/sso/exchange") return handleSsoExchange(request, env);
   if (method === "GET" && path === "/v1/sso/session") return handleSsoSession(request, env);
   if (method === "POST" && path === "/v1/artichoke/migrate") return handleClientMigrate(request, env);
   if (method === "POST" && path === "/v1/token/renew") return handleRenew(request, env);

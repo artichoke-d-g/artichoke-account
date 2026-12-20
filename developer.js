@@ -437,17 +437,68 @@ el.storageGetBtn.addEventListener("click", onStorageGet);
 el.storageListBtn.addEventListener("click", onStorageList);
 el.logoutBtn.addEventListener("click", onLogout);
 
-function init() {
-  setStatus(el.dashboardStatus, "");
-  if (client.isLoggedIn()) {
-    showDashboardView();
-  } else {
-    const stale = client.loadCredentials();
-    if (stale) client.clearCredentials();
-    showLoginView();
-    // No local credentials: a valid central SSO session signs in without any input.
-    client.trySilentSSO().then((res) => { if (res && res.ok) showDashboardView(); }).catch(() => {});
+// Read-only check that the stored device session is still valid (e.g. not revoked by a logout on
+// another origin). Network errors return true so they never log the user out by mistake.
+async function verifyLocalSession() {
+  try {
+    await client.listPasskeys();
+    return true;
+  } catch (err) {
+    if (err && (err.needRelogin || ["token_revoked", "token_expired", "invalid_token", "token_rejected", "invalid_decrypt_key", "not_logged_in"].includes(err.code))) {
+      client.clearCredentials();
+      return false;
+    }
+    return true;
   }
 }
+
+function resetViewsForLoggedOut(message) {
+  client.clearCredentials();
+  el.migrateResult.hidden = true;
+  el.storageList.hidden = true;
+  el.storageValue.value = "";
+  showLoginView();
+  setStatus(el.loginStatus, message, "error");
+}
+
+async function init() {
+  setStatus(el.dashboardStatus, "");
+  // Safari/ITP-safe SSO: consume #artichoke_sso_code=... / #artichoke_sso_none=1 at page start
+  // (the fragment is stripped synchronously inside completeSSORedirect).
+  try { await client.completeSSORedirect(); } catch { /* ignore */ }
+  if (client.isLoggedIn()) {
+    await showDashboardView();
+    return;
+  }
+  const stale = client.loadCredentials();
+  if (stale) client.clearCredentials();
+  showLoginView();
+  // No local credentials: a valid central SSO session signs in without any input. Background fetch
+  // first; in Safari/ITP ensureSilentSSO falls back to ONE top-level /v1/sso/check roundtrip.
+  try {
+    const res = await client.ensureSilentSSO();
+    if (res && res.ok) await showDashboardView();
+  } catch { /* stay on the login view */ }
+}
+
+// Tab resume: reflect a logout done on another origin, or pick up a login done elsewhere.
+let resumeBusy = false;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || resumeBusy) return;
+  resumeBusy = true;
+  (async () => {
+    try {
+      if (client.isLoggedIn()) {
+        const ok = await verifyLocalSession();
+        if (!ok) resetViewsForLoggedOut("別のページでログアウトしたか、ログインの有効期限が切れました。もう一度ログインしてください。");
+        return;
+      }
+      const sso = await client.trySilentSSO().catch(() => null);
+      if (sso && sso.ok) await showDashboardView();
+    } finally {
+      resumeBusy = false;
+    }
+  })();
+});
 
 init();

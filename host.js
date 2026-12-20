@@ -182,7 +182,6 @@ async function opLogout() {
 // ---------- bridge entry ----------
 
 const BRIDGE_MARK = "/__bridge__/";
-
 async function bridgeGet(url) {
   let op = "";
   let params = new URLSearchParams();
@@ -226,6 +225,25 @@ async function verifyLocalSession() {
   }
 }
 
+// ---------- Safari/ITP-safe SSO: consume the redirect result at page start ----------
+
+// When the background fetch cannot see the artichoke_sso cookie (Safari / ITP), ensureSilentSSO()
+// sends this page through the Worker's top-level /v1/sso/check and back with the result in the URL
+// fragment (#artichoke_sso_code=... / #artichoke_sso_none=1). completeSSORedirect() strips that
+// fragment synchronously and exchanges the single-use code for this device's credentials.
+// Start it immediately so the fragment never lingers in the address bar.
+const ssoRedirectDone = client.completeSSORedirect().catch(() => ({ ok: false, handled: false, reason: "unavailable" }));
+
+const SESSION_EXPIRED_MESSAGE = "ログインの有効期限が切れました。もう一度ログインしてください。";
+
+function whenVisible(fn) {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  document.addEventListener("visibilitychange", () => {
+    if (typeof document.visibilityState === "string" && document.visibilityState !== "visible") return;
+    fn();
+  });
+}
+
 let started = false;
 
 function onReady(event) {
@@ -244,41 +262,88 @@ function onReady(event) {
     },
   };
 
-  const apply = () => {
+  const apply = (message = "") => {
     try {
-      runtime.engine.callAppWithString("applySession", sessionLines(), runtime.wrenFile || "logic.wren");
+      const extra = message ? [line("message", message)] : [];
+      runtime.engine.callAppWithString("applySession", sessionLines(extra), runtime.wrenFile || "logic.wren");
     } catch { /* the app still starts in its logged-out state */ }
   };
   const reveal = () => requestAnimationFrame(() => document.documentElement.setAttribute("data-mb-ready", "1"));
   let revealed = false;
   const revealOnce = () => { if (!revealed) { revealed = true; reveal(); } };
 
-  if (client.isLoggedIn()) {
-    const timer = setTimeout(() => { apply(); revealOnce(); }, 1500);
-    verifyLocalSession().then(async (ok) => {
-      clearTimeout(timer);
-      if (!ok) {
-        // 失効していた → 中央 SSO がまだ生きていればサイレントに取り直す
-        const sso = await client.trySilentSSO().catch(() => null);
+  const boot = async () => {
+    // Wait for the redirect fragment (if any) to be consumed and credentials saved.
+    await ssoRedirectDone;
+
+    if (client.isLoggedIn()) {
+      const timer = setTimeout(() => { apply(); revealOnce(); }, 1500);
+      try {
+        const ok = await verifyLocalSession();
+        clearTimeout(timer);
+        if (ok) {
+          apply();
+          revealOnce();
+          return;
+        }
+        // The stored device session was revoked (e.g. a logout on another origin). Try the central
+        // SSO session once more — background fetch first, then the top-level redirect where needed.
+        const sso = await client.ensureSilentSSO();
+        if (sso && sso.ok) { apply(); revealOnce(); return; }
+        if (sso && sso.redirecting) { setTimeout(revealOnce, 2500); return; }
+        apply(SESSION_EXPIRED_MESSAGE);
+        revealOnce();
+        return;
+      } catch {
+        clearTimeout(timer);
         apply();
-        if (sso && sso.ok) apply();
         revealOnce();
         return;
       }
+    }
+
+    // No local credentials yet: a valid central SSO session signs in without any input.
+    // Fast background fetch first (trySilentSSO); in Safari/ITP, where the cookie is blocked for
+    // fetch(), ensureSilentSSO() falls back to ONE top-level /v1/sso/check roundtrip.
+    apply();
+    const timer = setTimeout(revealOnce, 2500);
+    try {
+      const res = await client.ensureSilentSSO();
+      clearTimeout(timer);
+      if (res && res.ok) { apply(); revealOnce(); return; }
+      if (res && res.redirecting) {
+        // Navigating to the Worker origin now; reveal the gate only if that navigation does not happen.
+        setTimeout(revealOnce, 2500);
+        return;
+      }
+      revealOnce();
+    } catch {
+      clearTimeout(timer);
       apply();
       revealOnce();
-    }).catch(() => { clearTimeout(timer); apply(); revealOnce(); });
-    return;
-  }
-  // No local credentials yet: a valid central SSO session signs in without any input. The page is
-  // revealed after the attempt (or after a short wait) so the login gate does not flash.
-  apply();
-  const timer = setTimeout(revealOnce, 2500);
-  client.trySilentSSO().then((res) => {
-    clearTimeout(timer);
-    if (res && res.ok) apply();
-    revealOnce();
-  }).catch(() => { clearTimeout(timer); revealOnce(); });
+    }
+  };
+  boot();
+
+  // Tab resume: reflect a logout done on another origin, or pick up a login done elsewhere.
+  let visibilityBusy = false;
+  whenVisible(() => {
+    if (visibilityBusy || !started) return;
+    visibilityBusy = true;
+    (async () => {
+      try {
+        if (client.isLoggedIn()) {
+          const ok = await verifyLocalSession();
+          if (!ok) apply(SESSION_EXPIRED_MESSAGE);
+          return;
+        }
+        const sso = await client.trySilentSSO().catch(() => null);
+        if (sso && sso.ok) apply();
+      } finally {
+        visibilityBusy = false;
+      }
+    })();
+  });
 }
 
 adoptLegacySession();
