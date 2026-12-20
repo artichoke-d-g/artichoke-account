@@ -58,14 +58,14 @@ export class SoftwareAuthenticator {
     };
   }
 
-  async makeAssertion({ challenge, challenge_id, origin = this.origin, rpId = this.rpId, corruptSignature = false } = {}) {
+  async makeAssertion({ challenge, challenge_id, origin = this.origin, rpId = this.rpId, corruptSignature = false, crossOrigin = false } = {}) {
     this.signCount += 1;
     const rpIdHash = await sha256(rpId);
     const authData = new Uint8Array(37);
     authData.set(rpIdHash, 0);
     authData[32] = 0x05; // UP | UV
     new DataView(authData.buffer).setUint32(33, this.signCount, false);
-    const clientDataJSON = enc.encode(JSON.stringify({ type: "webauthn.get", challenge, origin, crossOrigin: false }));
+    const clientDataJSON = enc.encode(JSON.stringify({ type: "webauthn.get", challenge, origin, crossOrigin: crossOrigin === true }));
     const clientHash = await sha256(clientDataJSON);
     const signed = new Uint8Array(authData.length + clientHash.length);
     signed.set(authData, 0);

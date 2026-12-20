@@ -43,7 +43,17 @@ function checkClientData(clientData, { expectedType, expectedChallenge, env }) {
   if (typeof parsed.origin !== "string" || !origins.includes(parsed.origin.toLowerCase())) {
     throw new ApiError(403, "origin_not_allowed", "Client origin is not allowed.");
   }
-  if (parsed.crossOrigin === true) throw new ApiError(403, "cross_origin_not_allowed", "Cross-origin WebAuthn is not allowed.");
+  if (parsed.crossOrigin === true) {
+    // Cross-origin WebAuthn is refused, with one narrow exception: an authentication assertion
+    // produced by the passkey relay page on the RP ID's own origin (https://<RP_ID>/…) when the
+    // Worker-hosted login popup embeds it in an iframe. That page IS the canonical RP origin and
+    // only runs assertions requested by Artichoke/Sentaro origins, so the assertion is equivalent
+    // to one made directly on the canonical origin. Registration and any other cross-origin
+    // assertion stay blocked.
+    const rpOrigin = `https://${getRpId(env)}`.toLowerCase();
+    const relayAssertion = expectedType === "webauthn.get" && String(parsed.origin).toLowerCase() === rpOrigin;
+    if (!relayAssertion) throw new ApiError(403, "cross_origin_not_allowed", "Cross-origin WebAuthn is not allowed.");
+  }
 }
 
 export function parseAuthenticatorData(authDataBytes) {

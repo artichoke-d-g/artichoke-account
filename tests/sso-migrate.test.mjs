@@ -6,11 +6,13 @@ import { fileURLToPath } from "node:url";
 import { setupWorld, SHARED_SECRET, SENTARO_ORIGIN } from "./helpers/harness.mjs";
 import { hmacHex, sha256Hex } from "../artichoke-worker/src/util.js";
 import { ArtichokeClient, memoryStorage } from "../artichoke-sdk/artichoke-client.js";
+import { SoftwareAuthenticator } from "./helpers/authenticator.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "..");
 
 let w;
+let bobAuthenticator = null;
 let seq = 0;
 const rid = (p) => `${p}-${String(++seq).padStart(6, "0")}`;
 const BASE_TIME = Date.UTC(2026, 11, 20, 0, 0, 0);
@@ -96,6 +98,7 @@ test("login sets the central SSO cookie (HttpOnly; Secure; SameSite=None; Path=/
   assert.equal(optRes.status, 200, optRes.text);
   const { SoftwareAuthenticator } = await import("./helpers/authenticator.mjs");
   const authenticator = new SoftwareAuthenticator({ rpId: "artichoke-d-g.github.io", origin: "https://artichoke-d-g.github.io" });
+  bobAuthenticator = authenticator;
   const credential = await authenticator.makeCredential({ challenge: optRes.json.options.challenge });
   const reg = await w.artichoke({ path: "/v1/passkeys/register", body: { id: "bob", token_id: creds.token_id, decrypt_key: creds.decrypt_key, challenge_id: optRes.json.challenge_id, credential, label: "sso key" } });
   assert.equal(reg.status, 201, reg.text);
@@ -677,6 +680,33 @@ test("general dashboard: manual 0F8 password input removed, replaced with guidan
   // Silent SSO is wired into the general dashboard host and the developer page.
   assert.match(host, /client\.trySilentSSO\(\)/);
   assert.match(dev, /client\.trySilentSSO\(\)/);
+});
+
+test("passkey relay assertion: cross-origin assertion from the canonical RP origin is accepted for login, other origins stay refused", async () => {
+  // bob's passkey was registered in the first test on rpId artichoke-d-g.github.io (same key material).
+  assert.ok(bobAuthenticator, "bob authenticator from the first test");
+  const opt = await w.artichoke({ path: "/v1/auth/passkey/options", body: { id: "bob" } });
+  assert.equal(opt.status, 200, opt.text);
+  // The Worker login popup relays the request through passkey.html on the canonical origin:
+  // clientData.origin = https://artichoke-d-g.github.io, crossOrigin = true.
+  const relayAssertion = await bobAuthenticator.makeAssertion({ challenge: opt.json.options.challenge, challenge_id: opt.json.challenge_id, crossOrigin: true });
+  const ok = await w.artichoke({ path: "/v1/auth/login", body: { id: "bob", mode: "passkey", passkey: relayAssertion }, origin: SENTARO_ORIGIN });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.login_mode, "passkey");
+  assert.ok(ssoCookieFrom(ok), "a passkey login through the relay sets the SSO cookie");
+
+  // crossOrigin=true from another (allowed) origin is still refused.
+  const opt2 = await w.artichoke({ path: "/v1/auth/passkey/options", body: { id: "bob" } });
+  const other = await bobAuthenticator.makeAssertion({ challenge: opt2.json.options.challenge, challenge_id: opt2.json.challenge_id, crossOrigin: true, origin: SENTARO_ORIGIN });
+  const rejected = await w.artichoke({ path: "/v1/auth/login", body: { id: "bob", mode: "passkey", passkey: other } });
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.json.error.code, "cross_origin_not_allowed");
+
+  // A same-origin (crossOrigin=false) assertion still works as before.
+  const opt3 = await w.artichoke({ path: "/v1/auth/passkey/options", body: { id: "bob" } });
+  const direct = await bobAuthenticator.makeAssertion({ challenge: opt3.json.options.challenge, challenge_id: opt3.json.challenge_id });
+  const directLogin = await w.artichoke({ path: "/v1/auth/login", body: { id: "bob", mode: "passkey", passkey: direct } });
+  assert.equal(directLogin.status, 200, directLogin.text);
 });
 
 test("login/logout screens: white text on the brand #00BBBB surfaces; logout matches the new login design", async () => {
