@@ -480,28 +480,29 @@ function whenVisible(fn) {
 // headerv2.js が body の末尾に置いた <footer> を、いま表示中の mosaicboard ウィンドウの
 // 内容の最後に移してページの締めにする（NaeCSS と同じ組み合わせ方）。画面遷移で
 // ウィンドウが作り直されたら、新しいほうの末尾へ移し直す。
-const COMMON_FOOTER_SELECTOR = "footer";
+let commonFooterEl = null;
+// 画面遷移中は古いウィンドウと新しいウィンドウが両方 DOM にある（戻るときは新しいほうが前）。
+// いまの画面（runtime.currentScreen）の印となる要素を持つウィンドウの内容を選ぶ。
+function activeWindowContent() {
+  const runtime = window.mosaicboard && window.mosaicboard.runtime;
+  const screen = runtime && runtime.currentScreen;
+  const marker = screen === "developer" ? "devPage" : "page";
+  const inActive = document.querySelector(`#app-root .mb-window-content [data-mb-id="${marker}"]`);
+  if (inActive) {
+    const content = inActive.closest(".mb-window-content");
+    if (content) return content;
+  }
+  const list = document.querySelectorAll("#app-root .mb-window-content");
+  return list.length ? list[list.length - 1] : null;
+}
+
 function placeCommonFooter() {
-  const selectors = ["#app-root .mb-window-content", "body"];
-  let host = null;
-  for (const sel of selectors) {
-    const list = document.querySelectorAll(sel);
-    if (list.length) { host = list[list.length - 1]; break; }
+  if (!commonFooterEl) {
+    commonFooterEl = document.querySelector("body > footer") || document.querySelector("#app-root .mb-window-content > footer") || document.querySelector("footer");
   }
-  if (!host) return;
-  let footer = host.querySelector(":scope > footer");
-  if (!footer) {
-    for (const sel of selectors) {
-      const list = document.querySelectorAll(sel);
-      for (const el of list) {
-        const f = el.querySelector(":scope > footer");
-        if (f) { footer = f; break; }
-      }
-      if (footer) break;
-    }
-  }
-  if (!footer) return;
-  if (footer.parentElement !== host) host.appendChild(footer);
+  if (!commonFooterEl) return;
+  const content = activeWindowContent();
+  if (content && commonFooterEl.parentElement !== content) content.appendChild(commonFooterEl);
 }
 
 // 共通 headerv2.js の「Account」リンクは Artichoke トップ（root）を指しているままなので、
