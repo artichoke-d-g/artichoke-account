@@ -545,7 +545,8 @@ test("register: duplicate ID, invalid input and unknown series are rejected with
   assert.equal(dup.status, 409);
   assert.equal(dup.json.error.code, "id_exists");
 
-  const longId = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "sentaro", id: "a".repeat(21), password: "anotherpass1" } });
+  // Registration accepts the same 1-64 character IDs as normalizeUserId (sk_ shadow IDs are >20 chars).
+  const longId = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "sentaro", id: "a".repeat(65), password: "anotherpass1" } });
   assert.equal(longId.status, 400);
   assert.equal(longId.json.error.code, "invalid_id");
 
