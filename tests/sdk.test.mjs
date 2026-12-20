@@ -421,3 +421,45 @@ test("SDK: login via Worker-hosted login UI (/login) — iframe/popup, strict or
   assert.equal(c3.loginUiUrl, "https://artichoke.example/ui/login");
   await assert.rejects(() => c2.loginWithUI({ loginMode: "nope" }), (err) => err.code === "invalid_mode");
 });
+
+test("SDK: cross-origin host page sends its own origin (not the API origin) to login/logout UI", async () => {
+  const win = {
+    location: { origin: "https://app.example" },
+    document: {},
+    listeners: {},
+    addEventListener(type, fn) { (win.listeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { win.listeners[type] = (win.listeners[type] || []).filter((f) => f !== fn); },
+    popups: [],
+    open(url) { const p = { url, closed: false, close() { this.closed = true; } }; win.popups.push(p); return p; },
+    dispatch(event) { for (const fn of [...(win.listeners.message || [])]) fn(event); },
+  };
+  const client = makeClient({ windowRef: win });
+  assert.equal(client.origin, "https://artichoke.example");
+  assert.equal(client.requesterOrigin, "https://app.example");
+
+  const loginPending = client.loginWithUI({ mode: "popup", loginMode: "password" });
+  await new Promise((r) => setTimeout(r, 5));
+  const loginPopup = win.popups.at(-1);
+  const loginUrl = new URL(loginPopup.url);
+  assert.equal(loginUrl.origin, "https://artichoke.example");
+  assert.equal(loginUrl.pathname, "/login");
+  assert.equal(loginUrl.searchParams.get("origin"), "https://app.example");
+  win.dispatch({ origin: "https://artichoke.example", source: loginPopup, data: { source: "artichoke-login", type: "artichoke-login-cancelled", nonce: loginUrl.searchParams.get("nonce") } });
+  const loginOut = await loginPending;
+  assert.equal(loginOut.cancelled, true);
+
+  const storage = memoryStorage();
+  storage.setItem("artichoke.v1.sentaro.credentials", JSON.stringify({ id: "alice", series_id: "sentaro", token_id: "tok_x", decrypt_key: "k".repeat(43), expires_at: w.clock.now + DAY }));
+  const loggedIn = makeClient({ windowRef: win, storage });
+  const logoutPending = loggedIn.logout({ mode: "popup" });
+  await new Promise((r) => setTimeout(r, 5));
+  const logoutPopup = win.popups.at(-1);
+  const logoutUrl = new URL(logoutPopup.url);
+  assert.equal(logoutUrl.origin, "https://artichoke.example");
+  assert.equal(logoutUrl.pathname, "/logout.html");
+  assert.equal(logoutUrl.searchParams.get("origin"), "https://app.example");
+  win.dispatch({ origin: "https://artichoke.example", source: logoutPopup, data: { source: "artichoke-logout", type: "artichoke-logout-cancelled", nonce: logoutUrl.searchParams.get("nonce") } });
+  const logoutOut = await logoutPending;
+  assert.equal(logoutOut.cancelled, true);
+  assert.equal(loggedIn.isLoggedIn(), true, "cancel must keep credentials");
+});
