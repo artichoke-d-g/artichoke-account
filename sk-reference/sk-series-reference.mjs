@@ -334,17 +334,25 @@ async function handleData(env, body) {
   }
   if (!timingSafeEqual(await sha256Hex(rawToken), rec.token_hash)) throw new HttpError(401, "token_invalid", "Token hash mismatch.");
 
-  const existing = await env.DB.prepare("SELECT user_id, status, response_json FROM artichoke_request_dedup WHERE request_id = ? LIMIT 1").bind(requestId).first();
+  // request_id dedup keeps only a tiny summary ({ dedup, status, ok }) and response_status —
+  // never the response body or decrypted data. Rows older than 24h are swept on the next request.
+  try { await env.DB.prepare("DELETE FROM artichoke_request_dedup WHERE created_at < ?").bind(now - 24 * 60 * 60 * 1000).run(); } catch { /* ignore */ }
+  const existing = await env.DB.prepare("SELECT user_id, status, response_json, response_status FROM artichoke_request_dedup WHERE request_id = ? LIMIT 1").bind(requestId).first();
   if (existing) {
     if (existing.user_id !== id) throw new HttpError(409, "request_id_conflict", "request_id conflict.");
-    if (existing.response_json) { const stored = JSON.parse(existing.response_json); return json(stored, stored.httpStatus || 200); }
+    if (existing.status === "done") {
+      let meta = null;
+      try { meta = existing.response_json ? JSON.parse(existing.response_json) : null; } catch { meta = null; }
+      return json({ ok: !!(meta && meta.ok === true), request_id: requestId, dedup: true, replayed: true, status: Number(existing.response_status ?? (meta && meta.status)) || 200 }, 200);
+    }
     throw new HttpError(409, "request_in_progress", "Retry later.");
   }
   await env.DB.prepare("INSERT INTO artichoke_request_dedup (request_id, user_id, token_id, status, created_at) VALUES (?,?,?,'processing',?)").bind(requestId, id, tokenId, now).run();
   try {
     const result = await executeRequest(env, id, body.request);
     const outcome = { ok: true, request_id: requestId, status: result.status, data: result.body };
-    await env.DB.prepare("UPDATE artichoke_request_dedup SET status='done', response_json=? WHERE request_id=?").bind(JSON.stringify(outcome), requestId).run();
+    const meta = JSON.stringify({ dedup: true, status: result.status, ok: true });
+    await env.DB.prepare("UPDATE artichoke_request_dedup SET status='done', response_json=?, response_status=? WHERE request_id=?").bind(meta, result.status, requestId).run();
     return json(outcome, 200);
   } catch (error) {
     await env.DB.prepare("DELETE FROM artichoke_request_dedup WHERE request_id = ?").bind(requestId).run();

@@ -7,7 +7,10 @@
 //  - Server-to-server endpoints under /v1/artichoke/* are HMAC-authenticated with SERIES_AUTH_SECRET.
 //  - New storage: path/key plaintext, value encrypted with AES-256-GCM under STORAGE_MASTER_KEY (Worker Secret).
 //  - Migration: decrypts all existing 0F8 encrypted domain payloads and returns them to the client,
-//    then mirrors them into the new storage. The legacy `accounts` row is never modified.
+//    then mirrors them into the new storage. Only when every legacy domain was copied with nothing
+//    skipped or failed is `accounts.data` cleared to {"v":2,"domains":{}}; other columns stay untouched.
+//  - request_id dedup (`artichoke_request_dedup`) stores only a tiny summary ({ dedup, status, ok })
+//    and response_status — never request/response bodies or decrypted data.
 
 export function createArtichokeExtension() {
   const encoder = new TextEncoder();
@@ -15,6 +18,9 @@ export function createArtichokeExtension() {
   const TOKEN_TTL_MS_DEFAULT = 3 * 24 * 60 * 60 * 1000;
   const SERIES_ID = "sentaro";
   const STORAGE_PREFIX = "v1.";
+  // request_id dedup rows keep only a tiny summary ({ dedup, status, ok }) and are swept after 24h.
+  const DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+  const EMPTY_ACCOUNTS_DATA = JSON.stringify({ v: 2, domains: {} });
 
   class ExtError extends Error {
     constructor(status, code, message, details = undefined) {
@@ -489,8 +495,26 @@ export function createArtichokeExtension() {
     const skippedLegacy = [];
     const failed = [];
     const entries = stored && stored.domains && typeof stored.domains === "object" ? Object.entries(stored.domains) : [];
+
+    // Already migrated earlier and the legacy data has already been cleared: keep the recorded
+    // migration untouched instead of overwriting its counts with an empty re-run.
+    if (entries.length === 0) {
+      const prior = await env.DB.prepare("SELECT user_id, migrated_at, domains_count FROM artichoke_migrations WHERE user_id = ? LIMIT 1").bind(userId).first();
+      if (prior) {
+        return {
+          status: 200,
+          body: {
+            ok: true, migrated: false, already: true, migrated_at: prior.migrated_at,
+            domains_count: prior.domains_count, domains: {},
+            skipped_legacy_keys: [], failed_keys: [], new_storage: { copied_paths: [] },
+            legacy_data_cleared: true,
+          },
+        };
+      }
+    }
+
     for (const [key, enc] of entries) {
-      if (typeof enc !== "string") continue;
+      if (typeof enc !== "string") { failed.push({ key, error: "invalid_entry" }); continue; }
       let origin = key;
       let legacy = false;
       if (key.startsWith("legacy:")) { legacy = true; origin = key.slice("legacy:".length); }
@@ -515,6 +539,12 @@ export function createArtichokeExtension() {
         }
         const payload = JSON.parse(plaintext);
         const normalizedOrigin = new URL(origin).origin.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(domains, normalizedOrigin)) {
+          // Two legacy keys resolving to the same origin would overwrite each other; never clear
+          // the legacy copy in that case.
+          failed.push({ key, error: "duplicate_origin" });
+          continue;
+        }
         domains[normalizedOrigin] = payload;
       } catch (e) {
         failed.push({ key, error: e instanceof Error ? e.message : String(e) });
@@ -528,7 +558,18 @@ export function createArtichokeExtension() {
       await putStorage(env, userId, p, JSON.stringify(payload));
       copiedPaths.push(p);
     }
-    const details = { served: Object.keys(domains), skippedLegacy, failed, copiedPaths };
+
+    // Only when EVERY legacy domain was decrypted and copied to the new storage (nothing skipped,
+    // nothing failed, one stored copy per legacy entry) is the legacy 0F8 accounts.data cleared.
+    const allMigrated = skippedLegacy.length === 0 && failed.length === 0 &&
+      copiedPaths.length === Object.keys(domains).length && copiedPaths.length === entries.length;
+    let legacyDataCleared = false;
+    if (allMigrated) {
+      await env.DB.prepare("UPDATE accounts SET data = ? WHERE id = ?").bind(EMPTY_ACCOUNTS_DATA, userId).run();
+      legacyDataCleared = true;
+    }
+
+    const details = { served: Object.keys(domains), skippedLegacy, failed, copiedPaths, legacy_data_cleared: legacyDataCleared };
     await env.DB.prepare(
       "INSERT INTO artichoke_migrations (user_id, migrated_at, domains_count, details_json) VALUES (?,?,?,?) " +
       "ON CONFLICT(user_id) DO UPDATE SET migrated_at=excluded.migrated_at, domains_count=excluded.domains_count, details_json=excluded.details_json"
@@ -543,6 +584,7 @@ export function createArtichokeExtension() {
         skipped_legacy_keys: skippedLegacy,
         failed_keys: failed,
         new_storage: { copied_paths: copiedPaths },
+        legacy_data_cleared: legacyDataCleared,
       },
     };
   }
@@ -593,19 +635,27 @@ export function createArtichokeExtension() {
       throw new ExtError(result.status || 500, err.code || "migration_failed", err.message || "Migration failed.");
     }
     const b = result.body;
+    if (b.already === true) {
+      // Nothing left to copy (e.g. a forced re-run after the legacy data was already cleared):
+      // keep the recorded migration counts instead of overwriting them with an empty run.
+      let items = 0;
+      try { items = existing ? Number(JSON.parse(existing.details_json || "{}").items_count) || 0 : 0; } catch { items = 0; }
+      return jsonResponse({ ok: true, migrated: false, already: true, migrated_at: b.migrated_at, domains_count: b.domains_count, items_count: items, legacy_data_cleared: true });
+    }
     const domains_count = Number(b.domains_count) || 0;
     const items_count = await countDomainsItems(b.domains);
     const skipped_count = Array.isArray(b.skipped_legacy_keys) ? b.skipped_legacy_keys.length : 0;
     const failed_count = Array.isArray(b.failed_keys) ? b.failed_keys.length : 0;
     const copied_count = Array.isArray(b.new_storage && b.new_storage.copied_paths) ? b.new_storage.copied_paths.length : 0;
+    const legacy_data_cleared = b.legacy_data_cleared === true;
     try {
       const details = {
         served: Object.keys(b.domains || {}), skippedLegacy: b.skipped_legacy_keys || [], failed: b.failed_keys || [],
-        copiedPaths: (b.new_storage && b.new_storage.copied_paths) || [], items_count,
+        copiedPaths: (b.new_storage && b.new_storage.copied_paths) || [], items_count, legacy_data_cleared,
       };
       await env.DB.prepare("UPDATE artichoke_migrations SET details_json = ? WHERE user_id = ?").bind(JSON.stringify(details), id).run();
     } catch { /* the migration itself already succeeded */ }
-    return jsonResponse({ ok: true, migrated: true, migrated_at: b.migrated_at, domains_count, items_count, skipped_count, failed_count, copied_count });
+    return jsonResponse({ ok: true, migrated: true, migrated_at: b.migrated_at, domains_count, items_count, skipped_count, failed_count, copied_count, legacy_data_cleared });
   }
 
   async function handleData(env, body) {
@@ -627,28 +677,38 @@ export function createArtichokeExtension() {
     const hash = await sha256Hex(rawToken);
     if (!timingSafeEqual(hash, rec.token_hash)) throw new ExtError(401, "token_invalid", "Token does not match the stored hash.");
 
-    const existing = await env.DB.prepare("SELECT user_id, token_id, status, response_json FROM artichoke_request_dedup WHERE request_id = ? LIMIT 1").bind(requestId).first();
+    // request_id dedup rows keep only a minimal summary ({ dedup, status, ok }) in response_json
+    // plus response_status — never the request/response body or any decrypted data. Expired rows
+    // are swept automatically on the next data request.
+    try {
+      await env.DB.prepare("DELETE FROM artichoke_request_dedup WHERE created_at < ?").bind(now - DEDUP_TTL_MS).run();
+    } catch (e) {
+      console.error("[artichoke-extension] dedup_sweep_failed", e instanceof Error ? e.message : String(e));
+    }
+
+    const existing = await env.DB.prepare("SELECT user_id, token_id, status, response_json, response_status FROM artichoke_request_dedup WHERE request_id = ? LIMIT 1").bind(requestId).first();
     if (existing) {
       if (existing.user_id !== id) throw new ExtError(409, "request_id_conflict", "request_id was already used by another user.");
-      if (existing.response_json) {
-        const stored = JSON.parse(existing.response_json);
-        return jsonResponse(stored, stored.httpStatus || 200);
-      }
-      throw new ExtError(409, "request_in_progress", "A request with this request_id is still being processed; retry.");
+      if (existing.status !== "done") throw new ExtError(409, "request_in_progress", "A request with this request_id is still being processed; retry.");
+      let meta = null;
+      try { meta = existing.response_json ? JSON.parse(existing.response_json) : null; } catch { meta = null; }
+      const replayStatus = Number(existing.response_status ?? (meta && meta.status)) || 200;
+      return jsonResponse({ ok: !!(meta && meta.ok === true), request_id: requestId, dedup: true, replayed: true, status: replayStatus }, 200);
     }
     await env.DB.prepare("INSERT INTO artichoke_request_dedup (request_id, user_id, token_id, status, created_at) VALUES (?,?,?,'processing',?)")
       .bind(requestId, id, tokenId, now).run();
 
-    let outcome;
     try {
       const result = await executeDataRequest(env, id, body.request);
-      outcome = { ok: true, request_id: requestId, status: result.status, data: result.body };
-      await env.DB.prepare("UPDATE artichoke_request_dedup SET status='done', response_json=? WHERE request_id=?").bind(JSON.stringify(outcome), requestId).run();
+      const outcome = { ok: true, request_id: requestId, status: result.status, data: result.body };
+      const meta = JSON.stringify({ dedup: true, status: result.status, ok: true });
+      await env.DB.prepare("UPDATE artichoke_request_dedup SET status='done', response_json=?, response_status=? WHERE request_id=?").bind(meta, result.status, requestId).run();
       return jsonResponse(outcome, 200);
     } catch (error) {
       if (error instanceof ExtError) {
-        outcome = { ok: false, request_id: requestId, error: { code: error.code, message: error.message, ...(error.details || {}) } };
-        await env.DB.prepare("UPDATE artichoke_request_dedup SET status='done', response_json=? WHERE request_id=?").bind(JSON.stringify(outcome), requestId).run();
+        const outcome = { ok: false, request_id: requestId, error: { code: error.code, message: error.message, ...(error.details || {}) } };
+        const meta = JSON.stringify({ dedup: true, status: error.status, ok: false });
+        await env.DB.prepare("UPDATE artichoke_request_dedup SET status='done', response_json=?, response_status=? WHERE request_id=?").bind(meta, error.status, requestId).run();
         return jsonResponse(outcome, error.status);
       }
       await env.DB.prepare("DELETE FROM artichoke_request_dedup WHERE request_id = ?").bind(requestId).run();

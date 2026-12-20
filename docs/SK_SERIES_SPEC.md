@@ -166,11 +166,11 @@ POST
 4. `SHA-256(token)` を `token_hash` と定数時間比較。不一致 → `401 token_invalid`。
 5. **重複排除**: `artichoke_request_dedup` を `request_id` で検索。
    - 他ユーザーの `request_id` → `409 request_id_conflict`
-   - 応答保存済み → 保存済みレスポンスをそのまま返す（再実行しない）
+   - `done` → 再実行せず、保存済みの最小メタだけの応答（`{ "ok": …, "request_id": "req-…", "dedup": true, "replayed": true, "status": <保存時の status> }`）を返す
    - `processing` のまま → `409 request_in_progress`（中央は再送する）
-   - 無ければ `processing` で行作成 → 実行 → `done` + `response_json` 保存。
+   - 無ければ `processing` で行作成 → 実行 → `done` + 最小限の要約 `{"dedup":true,"status":…,"ok":…}` を `response_json` に、`response_status` に status を保存する。**レスポンス本文・復号済みデータ・生リクエストは保存しない。** 24時間を超えた行は次のデータ要求時に自動で掃除する。
 
-成功レスポンス（HTTP 200、`request_id` 重複時も同じ本文）:
+成功レスポンス（HTTP 200）:
 ```json
 {
   "ok": true,
@@ -179,7 +179,7 @@ POST
   "data": { "ok": true, "…": "…" }
 }
 ```
-`data.status` には因果的な実行結果（例: パスの未検出は 404、値が大きすぎる場合は 413）を入れ、HTTP 自体は 200 のエンベロープで返す（重複排除の保存対象にするため）。認証・トークン検証エラーのみ HTTP 4xx のエラーエンベロープ。
+`data.status` には因果的な実行結果（例: パスの未検出は 404、値が大きすぎる場合は 413）を入れ、HTTP 自体は 200 のエンベロープで返す。認証・トークン検証エラーのみ HTTP 4xx のエラーエンベロープ。重複排除の再送時は本文を返さず、上記の最小メタ応答だけを返す。
 
 `request.path` として系列がサポートすべき論理パス（Sentaro と同じ）:
 

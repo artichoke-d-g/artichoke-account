@@ -207,7 +207,8 @@ test("data access 4 steps + request_id dedup + new storage (plaintext path, encr
   assert.equal(get.status, 200);
   assert.equal(get.json.response.data.value, "secret-value-123");
 
-  // Dedup at Artichoke: resending the same request_id returns the stored result without calling the series again.
+  // Dedup at Artichoke: resending the same request_id does not call the series again, and the
+  // stored dedup row keeps only a minimal summary — never the response body or decrypted data.
   const dataCallsBefore = w.sentaroCalls("/v1/artichoke/data");
   const putAgain = await w.artichoke({
     path: "/v1/data",
@@ -218,12 +219,26 @@ test("data access 4 steps + request_id dedup + new storage (plaintext path, encr
   });
   assert.equal(putAgain.status, 200);
   assert.equal(putAgain.headers.get("x-artichoke-replayed"), "1");
-  assert.deepEqual(putAgain.json, put.json);
+  assert.equal(putAgain.json.ok, true);
+  assert.equal(putAgain.json.dedup, true);
+  assert.equal(putAgain.json.replayed, true);
+  assert.equal(putAgain.json.status, 200);
+  assert.equal(putAgain.json.request_id, putReqId);
+  assert.equal(putAgain.json.response, undefined, "replay carries no response body or decrypted data");
+  assert.ok(!putAgain.text.includes("secret-value-123"));
   assert.equal(w.sentaroCalls("/v1/artichoke/data"), dataCallsBefore, "duplicate request_id must not reach the series again");
   const dedupRow = await w.artichokeDb.prepare("SELECT * FROM request_dedup WHERE token_id = ? AND request_id = ?").bind(creds.token_id, putReqId).first();
   assert.ok(dedupRow);
+  assert.deepEqual(JSON.parse(dedupRow.result_json), { dedup: true, status: 200, ok: true });
+  assert.ok(dedupRow.result_json.length < 120, "dedup row is only a short summary");
+  assert.ok(!JSON.stringify(dedupRow).includes("secret-value-123"));
   const seriesDedupRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_request_dedup WHERE request_id = ?").bind(putReqId).first();
   assert.equal(seriesDedupRow.status, "done");
+  assert.equal(seriesDedupRow.response_status, 200);
+  assert.deepEqual(JSON.parse(seriesDedupRow.response_json), { dedup: true, status: 200, ok: true });
+  assert.ok(!JSON.stringify(seriesDedupRow).includes("secret-value-123"));
+  assert.ok(!JSON.stringify((await w.artichokeDb.prepare("SELECT * FROM request_dedup").all()).results).includes("secret-value-123"));
+  assert.ok(!JSON.stringify((await w.sentaroDb.prepare("SELECT * FROM artichoke_request_dedup").all()).results).includes("secret-value-123"));
 
   // List works and shows only metadata.
   const list = await w.artichoke({
@@ -249,6 +264,18 @@ test("data access 4 steps + request_id dedup + new storage (plaintext path, encr
   assert.equal(unknown.status, 200);
   assert.equal(unknown.json.response.status, 404);
   assert.equal(unknown.json.response.data.ok, false);
+
+  // Dedup rows older than the 24h TTL are swept automatically on the next data request.
+  w.advance(24 * 60 * 60 * 1000 + 1);
+  const afterSweep = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: "req-sweep-0001", request: { method: "GET", path: "/v1/storage/list" } },
+  });
+  assert.equal(afterSweep.status, 200, afterSweep.text);
+  const staleRow = await w.artichokeDb.prepare("SELECT * FROM request_dedup WHERE token_id = ? AND request_id = ?").bind(creds.token_id, putReqId).first();
+  assert.equal(staleRow, null, "expired dedup row is swept automatically");
+  const freshRow = await w.artichokeDb.prepare("SELECT * FROM request_dedup WHERE token_id = ? AND request_id = ?").bind(creds.token_id, "req-sweep-0001").first();
+  assert.ok(freshRow);
 });
 
 test("logout steps 0-4, repeated logout, expired-token client-only completion, wrong key", async () => {

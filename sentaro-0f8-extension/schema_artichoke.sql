@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS artichoke_request_dedup (
   user_id TEXT NOT NULL,
   token_id TEXT,
   status TEXT NOT NULL DEFAULT 'processing', -- processing | done
-  response_json TEXT,
+  response_json TEXT,                       -- minimal dedup summary only: {"dedup":true,"status":200,"ok":true} (never the response body / decrypted data)
+  response_status INTEGER,                  -- HTTP/effective status of the stored dedup summary
   created_at INTEGER NOT NULL
 );
 

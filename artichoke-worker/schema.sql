@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS recovery_flags (
 CREATE TABLE IF NOT EXISTS request_dedup (
   token_id TEXT NOT NULL,
   request_id TEXT NOT NULL,
-  result_json TEXT NOT NULL,
+  result_json TEXT NOT NULL,         -- minimal dedup summary only: {"dedup":true,"status":200,"ok":true} (never the response body / decrypted data)
   created_at INTEGER NOT NULL,
   PRIMARY KEY (token_id, request_id)
 );

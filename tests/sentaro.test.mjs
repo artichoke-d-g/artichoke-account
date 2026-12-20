@@ -136,17 +136,35 @@ test("new storage: path plaintext in DB, value AES-256-GCM ciphertext, decrypt o
   const otherUser = await seriesData("bob", pair, rid("other"), { method: "GET", path: "/v1/storage/get", body: { path: "dir/sub/moved.txt" } });
   assert.equal(otherUser.status, 401); // token belongs to alice, not bob
 
-  // request_id dedup at the series: replaying the same request_id returns the stored result and does not re-execute.
+  // request_id dedup at the series: replaying the same request_id does not re-execute, and the
+  // dedup row keeps only a minimal summary — never the response body or decrypted data.
   const dedupRequestId = rid("dedup");
   const p1 = await seriesData("alice", pair, dedupRequestId, { method: "PUT", path: "/v1/storage/put", body: { path: "dedup/f.txt", value: "first" } });
   assert.equal(p1.status, 200);
+  assert.equal(p1.json.data.stored, true);
   const p2 = await seriesData("alice", pair, dedupRequestId, { method: "PUT", path: "/v1/storage/put", body: { path: "dedup/f.txt", value: "second" } });
   assert.equal(p2.status, 200);
-  assert.deepEqual(p2.json, p1.json, "duplicate request_id returns the original stored response");
+  assert.deepEqual(p2.json, { ok: true, request_id: dedupRequestId, dedup: true, replayed: true, status: 200 });
+  assert.ok(!p2.text.includes("first") && !p2.text.includes("second"), "replay carries no stored response data");
   const actual = await seriesData("alice", pair, rid("dedup-read"), { method: "GET", path: "/v1/storage/get", body: { path: "dedup/f.txt" } });
   assert.equal(actual.json.data.value, "first", "second request did not overwrite the value");
   const dedupRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_request_dedup WHERE request_id = ?").bind(p1.json.request_id).first();
   assert.equal(dedupRow.status, "done");
+  assert.equal(dedupRow.response_status, 200);
+  assert.deepEqual(JSON.parse(dedupRow.response_json), { dedup: true, status: 200, ok: true });
+  assert.ok(dedupRow.response_json.length < 120, "dedup row is only a short summary");
+  assert.ok(!JSON.stringify(dedupRow).includes("first"));
+  assert.ok(!JSON.stringify((await w.sentaroDb.prepare("SELECT * FROM artichoke_request_dedup").all()).results).includes("first"));
+
+  // Rows older than the 24h TTL are swept on the next data request, and the same request_id is
+  // then treated as a new request again.
+  w.advance(24 * 60 * 60 * 1000 + 1);
+  const swept = await seriesData("alice", pair, dedupRequestId, { method: "PUT", path: "/v1/storage/put", body: { path: "dedup/f.txt", value: "third" } });
+  assert.equal(swept.status, 200);
+  assert.equal(swept.json.data.stored, true, "expired dedup entry no longer replays");
+  assert.equal(swept.json.replayed, undefined);
+  const afterSweepRead = await seriesData("alice", pair, rid("dedup-read2"), { method: "GET", path: "/v1/storage/get", body: { path: "dedup/f.txt" } });
+  assert.equal(afterSweepRead.json.data.value, "third");
 
   // Delete + list.
   const list = await seriesData("alice", pair, rid("list"), { method: "GET", path: "/v1/storage/list", body: { prefix: "dedup/" } });
@@ -155,7 +173,7 @@ test("new storage: path plaintext in DB, value AES-256-GCM ciphertext, decrypt o
   assert.equal(del.json.data.deleted, true);
 });
 
-test("migration: decrypts all existing 0F8 encrypted domains and returns them, mirrors into new storage, leaves accounts row untouched", async () => {
+test("migration: decrypts all existing 0F8 encrypted domains and returns them, mirrors into new storage, clears accounts.data only on a complete migration", async () => {
   // 1) Write legacy-style encrypted domain data using the EXISTING 0F8 API (untouched code path).
   const oldLogin = await w.sentaro({ path: "/v1/auth/login", body: { id: "migrator", password: "password123" }, origin: SENTARO_ORIGIN });
   assert.equal(oldLogin.status, 200, oldLogin.text);
@@ -170,8 +188,13 @@ test("migration: decrypts all existing 0F8 encrypted domains and returns them, m
   assert.ok(accountsBefore.data.includes(SENTARO_ORIGIN));
   assert.ok(!accountsBefore.data.includes("legacy-value-1"), "legacy data is encrypted at rest");
 
-  // 2) Migration is invoked through Artichoke data access with the user's password.
+  // 2) Migration is invoked through Artichoke data access with the user's password. The login
+  //    itself already migrated automatically (and cleared the legacy copy), so restore the
+  //    pre-login legacy row and clear the migration markers to exercise the explicit path.
   const creds = { ...(await w.login("migrator")).json, id: "migrator" };
+  await w.sentaroDb.prepare("UPDATE accounts SET data = ? WHERE id = ?").bind(accountsBefore.data, "migrator").run();
+  await w.sentaroDb.prepare("DELETE FROM artichoke_migrations WHERE user_id = ?").bind("migrator").run();
+  await w.sentaroDb.prepare("DELETE FROM artichoke_storage WHERE user_id = ?").bind("migrator").run();
   const mig = await w.artichoke({
     path: "/v1/data",
     body: {
@@ -189,6 +212,7 @@ test("migration: decrypts all existing 0F8 encrypted domains and returns them, m
   assert.deepEqual(result.domains[SENTARO_ORIGIN], { v: 1, items: { k1: "legacy-value-1", k2: "legacy-value-2" } });
   assert.deepEqual(result.skipped_legacy_keys, []);
   assert.deepEqual(result.new_storage.copied_paths, [`domains/${SENTARO_ORIGIN}`]);
+  assert.equal(result.legacy_data_cleared, true);
 
   // 3) Mirrored into the new storage (path plaintext, value encrypted) and retrievable decrypted.
   const storedRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_storage WHERE user_id = ? AND path = ?").bind("migrator", `domains/${SENTARO_ORIGIN}`).first();
@@ -201,21 +225,29 @@ test("migration: decrypts all existing 0F8 encrypted domains and returns them, m
   });
   assert.equal(JSON.parse(readBack.json.response.data.value).items.k2, "legacy-value-2");
 
-  // 4) Migration state recorded; original accounts row is byte-for-byte unchanged.
+  // 4) Migration state recorded; a complete migration clears only the legacy 0F8 data copy —
+  //    password hashes and the other columns stay untouched.
   const migRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_migrations WHERE user_id = ?").bind("migrator").first();
   assert.equal(migRow.domains_count, 1);
+  assert.equal(JSON.parse(migRow.details_json).legacy_data_cleared, true);
   const accountsAfter = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("migrator").first();
-  assert.equal(accountsAfter.data, accountsBefore.data);
+  assert.equal(accountsAfter.data, JSON.stringify({ v: 2, domains: {} }));
   assert.equal(accountsAfter.pw_hash1, accountsBefore.pw_hash1);
   assert.equal(accountsAfter.pw_hash2, accountsBefore.pw_hash2);
+  assert.equal(accountsAfter.token, accountsBefore.token);
+  assert.equal(accountsAfter.account_info, accountsBefore.account_info);
+  assert.equal(accountsAfter.icon, accountsBefore.icon);
 
-  // 5) Existing 0F8 data endpoint still decrypts the untouched legacy data.
+  // 5) The cleared legacy data is gone from the 0F8 endpoint too (it now reports empty);
+  //    the migrated copy stays readable in the new storage.
   const existingGet = await w.sentaro({
     path: "/v1/data", method: "GET", origin: SENTARO_ORIGIN,
     headers: { Authorization: `Bearer ${oldCreds.token}`, "X-OF8-Signature": oldCreds.signature, "X-OF8-Data-Access-Key": oldCreds.dataAccessKey },
   });
   assert.equal(existingGet.status, 200, existingGet.text);
-  assert.deepEqual(existingGet.json.data, { v: 1, items: { k1: "legacy-value-1", k2: "legacy-value-2" } });
+  assert.equal(existingGet.json.empty, true);
+  assert.deepEqual(existingGet.json.data, { v: 1, items: {} });
+  assert.ok(!existingGet.text.includes("legacy-value-1"));
 
   // 6) Wrong password is refused; legacy hash-keyed entries are reported as skipped (not silently dropped).
   const wrongPw = await w.artichoke({
@@ -227,6 +259,7 @@ test("migration: decrypts all existing 0F8 encrypted domains and returns them, m
 
   const legacyKey = "legacy:" + "a".repeat(64);
   await w.sentaroDb.prepare("UPDATE accounts SET data = ? WHERE id = ?").bind(JSON.stringify({ v: 2, domains: { [legacyKey]: "\u0100\u0101\u0102" } }), "legacyuser").run();
+  const legacyBefore = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("legacyuser").first();
   const legacyCreds = { ...(await w.login("legacyuser")).json, id: "legacyuser" };
   const legacyMig = await w.artichoke({
     path: "/v1/data",
@@ -235,6 +268,25 @@ test("migration: decrypts all existing 0F8 encrypted domains and returns them, m
   assert.equal(legacyMig.json.response.status, 200);
   assert.deepEqual(legacyMig.json.response.data.skipped_legacy_keys, [legacyKey]);
   assert.equal(legacyMig.json.response.data.domains_count, 0);
+  assert.equal(legacyMig.json.response.data.legacy_data_cleared, false);
+  const legacyAfter = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("legacyuser").first();
+  assert.equal(legacyAfter.data, legacyBefore.data, "a skipped legacy key must never clear accounts.data");
+  assert.ok(legacyAfter.data.includes(legacyKey));
+
+  // A legacy entry that cannot be decrypted (failed_keys) also leaves accounts.data untouched.
+  await w.registerAccount("failuser", "password123");
+  await w.sentaroDb.prepare("UPDATE accounts SET data = ? WHERE id = ?").bind(JSON.stringify({ v: 2, domains: { [SENTARO_ORIGIN]: "\u0100\u0101\u0102" } }), "failuser").run();
+  const failBefore = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("failuser").first();
+  const failCreds = { ...(await w.login("failuser")).json, id: "failuser" };
+  const failMig = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "failuser", token_id: failCreds.token_id, decrypt_key: failCreds.decrypt_key, request_id: rid("migfail"), request: { method: "POST", path: "/v1/migrate", body: { password: "password123" } } },
+  });
+  assert.equal(failMig.json.response.status, 200);
+  assert.equal(failMig.json.response.data.failed_keys.length, 1);
+  assert.equal(failMig.json.response.data.legacy_data_cleared, false);
+  const failAfter = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("failuser").first();
+  assert.equal(failAfter.data, failBefore.data, "a failed legacy entry must never clear accounts.data");
 });
 
 test("register extension: /v1/artichoke/register requires HMAC, creates a 0F8-compatible account and rejects duplicates", async () => {

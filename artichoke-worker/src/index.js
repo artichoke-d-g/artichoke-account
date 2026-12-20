@@ -27,6 +27,8 @@ export const RENEW_AFTER_MS = 24 * 60 * 60 * 1000;   // reissue at 24h after iss
 export const RETRY_WINDOW_MS = 30 * 1000;            // 30s grace for renewal-request retry
 export const MAX_SYNC_RETRIES = 3;                   // up to 3 retries (4 attempts)
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+// request_id dedup rows only keep a tiny summary ({ dedup, status, ok }) and are swept after 24h.
+export const DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 const SERIES_FETCH_TIMEOUT_MS = 10 * 1000;
 
 // Central single sign-on: an HttpOnly cookie on the Worker origin points at an `sso_sessions` row.
@@ -871,6 +873,21 @@ function normalizeDataRequest(raw) {
   return { method, path, query, body: reqBody };
 }
 
+// The dedup table never stores the request/response body or any decrypted data — only this
+// tiny summary ({ dedup: true, status, ok }) so a retried request_id is not executed twice.
+function dedupMetaJson(status, ok) {
+  return JSON.stringify({ dedup: true, status: Number(status) || 0, ok: ok === true });
+}
+
+// Rows older than DEDUP_TTL_MS are removed automatically on the next data request.
+async function sweepExpiredDedup(env, now) {
+  try {
+    await env.DB.prepare("DELETE FROM request_dedup WHERE created_at < ?").bind(now - DEDUP_TTL_MS).run();
+  } catch (e) {
+    console.error("[artichoke-account] dedup_sweep_failed", e instanceof Error ? e.message : String(e));
+  }
+}
+
 async function handleData(request, env) {
   const body = await readJsonBody(request);
   const requestId = validateRequestId(body.request_id);
@@ -887,12 +904,20 @@ async function handleData(request, env) {
   if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
   const dataRequest = normalizeDataRequest(body.request);
 
-  // request_id deduplication: a repeated request_id returns the stored result without calling the series again.
+  await sweepExpiredDedup(env, nowMs());
+
+  // request_id deduplication: a repeated request_id is not sent to the series again. Only the
+  // minimal summary is kept, so the replay answer carries no response body or decrypted data.
   const dup = await env.DB.prepare("SELECT result_json FROM request_dedup WHERE token_id = ? AND request_id = ? LIMIT 1")
     .bind(rec.token_id, requestId).first();
   if (dup && dup.result_json) {
+    const meta = safeJsonParse(dup.result_json, null);
     const headers = { "X-Artichoke-Replayed": "1" };
-    return jsonResponse(JSON.parse(dup.result_json), 200, headers);
+    return jsonResponse({
+      ok: !!(meta && meta.ok === true), request_id: requestId, series_id: targetSeriesId,
+      dedup: true, replayed: true, status: meta && Number.isFinite(Number(meta.status)) ? Number(meta.status) : 200,
+      degraded: partial, limited_to_series: partial ? rec.series_id : null,
+    }, 200, headers);
   }
 
   // Step 2: decrypt token, pass ID, token, request_id and request to the series server.
@@ -936,7 +961,7 @@ async function handleData(request, env) {
   if (res.status < 500) {
     try {
       await env.DB.prepare("INSERT OR REPLACE INTO request_dedup (token_id, request_id, result_json, created_at) VALUES (?,?,?,?)")
-        .bind(rec.token_id, requestId, JSON.stringify(clientBody), nowMs()).run();
+        .bind(rec.token_id, requestId, dedupMetaJson(status, ok), nowMs()).run();
     } catch (e) {
       console.error("[artichoke-account] dedup_store_failed", e instanceof Error ? e.message : String(e));
     }

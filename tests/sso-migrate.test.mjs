@@ -323,7 +323,7 @@ test("logout clears the SSO cookie, revokes the SSO session and the tokens minte
   assert.equal(fourthIssue.status, 401);
 });
 
-test("automatic 0F8 migration on password login (no re-entry): storage mirrored, accounts.data untouched, counts only", async () => {
+test("automatic 0F8 migration on password login (no re-entry): storage mirrored, accounts.data cleared after complete migration, counts only", async () => {
   // 1) Existing 0F8 data for migrator, written through the untouched 0F8 API.
   const o8login = await w.sentaro({ path: "/v1/auth/login", body: { id: "migrator", password: "password123" }, origin: SENTARO_ORIGIN });
   assert.equal(o8login.status, 200, o8login.text);
@@ -361,27 +361,34 @@ test("automatic 0F8 migration on password login (no re-entry): storage mirrored,
   assert.equal(readBack.status, 200, readBack.text);
   assert.deepEqual(JSON.parse(readBack.json.response.data.value), { v: 1, items: legacyItems });
 
-  // 4) The migration is recorded (with item count) and the original accounts row is byte-for-byte unchanged.
+  // 4) The migration is recorded (with item count); a complete migration clears only the legacy
+  //    accounts.data copy — password hashes and other columns stay byte-for-byte unchanged.
   const migRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_migrations WHERE user_id = ?").bind("migrator").first();
   assert.equal(migRow.domains_count, 1);
   assert.equal(JSON.parse(migRow.details_json).items_count, 2);
+  assert.equal(JSON.parse(migRow.details_json).legacy_data_cleared, true);
   const accountsAfter = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("migrator").first();
-  assert.equal(accountsAfter.data, accountsBefore.data);
+  assert.equal(accountsAfter.data, JSON.stringify({ v: 2, domains: {} }));
   assert.equal(accountsAfter.pw_hash1, accountsBefore.pw_hash1);
   assert.equal(accountsAfter.pw_hash2, accountsBefore.pw_hash2);
+  assert.equal(accountsAfter.token, accountsBefore.token);
+  assert.equal(accountsAfter.account_info, accountsBefore.account_info);
 
   // Audit log recorded the automatic migration (no plaintext data in it).
   const audit = await w.artichokeDb.prepare("SELECT * FROM audit_log WHERE event = 'migration.auto' AND user_id = ? ORDER BY id DESC LIMIT 1").bind("migrator").first();
   assert.ok(audit);
   assert.ok(!JSON.stringify(audit).includes("legacy-value-1"));
 
-  // 5) The original 0F8 data still decrypts unchanged via the existing 0F8 endpoint.
+  // 5) The cleared legacy data no longer decrypts through the existing 0F8 endpoint (empty);
+  //    the migrated copy remains in the new storage.
   const o8get = await w.sentaro({
     path: "/v1/data", method: "GET", origin: SENTARO_ORIGIN,
     headers: { Authorization: `Bearer ${o8.token}`, "X-OF8-Signature": o8.signature, "X-OF8-Data-Access-Key": o8.dataAccessKey },
   });
   assert.equal(o8get.status, 200, o8get.text);
-  assert.deepEqual(o8get.json.data, { v: 1, items: legacyItems });
+  assert.equal(o8get.json.empty, true);
+  assert.deepEqual(o8get.json.data, { v: 1, items: {} });
+  assert.ok(!o8get.text.includes("legacy-value-1"));
 
   // 6) A second login does not redo the work: it reports "already" with the recorded counts.
   const second = await loginWithCookie("migrator");
@@ -439,7 +446,7 @@ test("auto migration: empty accounts are skipped, series without migration suppo
   assert.equal(await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM artichoke_migrations WHERE user_id = ?").bind("no-mig-reg").first().then((r) => r.n), 0);
 });
 
-test("series HMAC endpoint /v1/artichoke/migrate: HMAC required, counts only, idempotent, force re-runs", async () => {
+test("series HMAC endpoint /v1/artichoke/migrate: HMAC required, counts only, idempotent, force stays idempotent after clearing", async () => {
   await w.registerAccount("seriesmig", "password123");
   const o8login = await w.sentaro({ path: "/v1/auth/login", body: { id: "seriesmig", password: "password123" }, origin: SENTARO_ORIGIN });
   assert.equal(o8login.status, 200, o8login.text);
@@ -484,22 +491,35 @@ test("series HMAC endpoint /v1/artichoke/migrate: HMAC required, counts only, id
   assert.ok(row && row.value_ciphertext.startsWith("v1."));
   assert.ok(!row.value_ciphertext.includes("alpha-secret"));
 
-  // Already migrated → "already" (no new migration work), unless force is passed.
+  // The complete migration cleared the legacy 0F8 copy.
+  const acctAfter = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("seriesmig").first();
+  assert.equal(acctAfter.data, JSON.stringify({ v: 2, domains: {} }));
+
+  // Already migrated → "already" (no new migration work).
   const again = await signedSentaro("/v1/artichoke/migrate", { id: "seriesmig", password: "password123" });
   assert.equal(again.status, 200);
   assert.equal(again.json.migrated, false);
   assert.equal(again.json.already, true);
   assert.equal(again.json.domains_count, 1);
   assert.equal(again.json.items_count, 3);
+  // Forced re-run after the legacy copy was cleared: nothing left to copy, recorded counts kept.
   const forced = await signedSentaro("/v1/artichoke/migrate", { id: "seriesmig", password: "password123", force: true });
   assert.equal(forced.status, 200, forced.text);
-  assert.equal(forced.json.migrated, true);
+  assert.equal(forced.json.migrated, false);
+  assert.equal(forced.json.already, true);
+  assert.equal(forced.json.domains_count, 1);
   assert.equal(forced.json.items_count, 3);
+  const migKept = await w.sentaroDb.prepare("SELECT * FROM artichoke_migrations WHERE user_id = ?").bind("seriesmig").first();
+  assert.equal(migKept.domains_count, 1);
+  assert.equal(JSON.parse(migKept.details_json).items_count, 3);
+  const storedKept = await w.sentaroDb.prepare("SELECT * FROM artichoke_storage WHERE user_id = ? AND path = ?").bind("seriesmig", `domains/${SENTARO_ORIGIN}`).first();
+  assert.ok(storedKept, "the migrated copy stays in the new storage");
 
   // data_access_key works as the credential as well (no password needed).
   const byKey = await signedSentaro("/v1/artichoke/migrate", { id: "seriesmig", data_access_key: o8.dataAccessKey, force: true });
   assert.equal(byKey.status, 200, byKey.text);
-  assert.equal(byKey.json.migrated, true);
+  assert.equal(byKey.json.already, true);
+  assert.equal(byKey.json.migrated, false);
 });
 
 test("central POST /v1/artichoke/migrate: authenticated client trigger (password or data_access_key)", async () => {
@@ -522,6 +542,14 @@ test("central POST /v1/artichoke/migrate: authenticated client trigger (password
   // (that login ran the migration again; reset once more)
   await w.sentaroDb.prepare("DELETE FROM artichoke_migrations WHERE user_id = ?").bind("clientmig").run();
   await w.sentaroDb.prepare("DELETE FROM artichoke_storage WHERE user_id = ?").bind("clientmig").run();
+  // The first login already cleared accounts.data, so write a fresh legacy domain again to
+  // exercise the explicit endpoint (including its credential checks).
+  const putAgainO8 = await w.sentaro({
+    path: "/v1/data", method: "PUT", origin: SENTARO_ORIGIN,
+    headers: { Authorization: `Bearer ${o8.token}`, "X-OF8-Signature": o8.signature, "X-OF8-Data-Access-Key": o8.dataAccessKey },
+    body: { data: { v: 1, items: { note: "client-mig-value" } } },
+  });
+  assert.equal(putAgainO8.status, 200, putAgainO8.text);
 
   const auth = { id: "clientmig", token_id: login.json.token_id, decrypt_key: login.json.decrypt_key, origin: SENTARO_ORIGIN };
   const missing = await w.artichoke({ path: "/v1/artichoke/migrate", body: { id: auth.id, token_id: auth.token_id, decrypt_key: auth.decrypt_key } });
@@ -542,13 +570,17 @@ test("central POST /v1/artichoke/migrate: authenticated client trigger (password
   const row = await w.sentaroDb.prepare("SELECT * FROM artichoke_storage WHERE user_id = ? AND path = ?").bind("clientmig", `domains/${SENTARO_ORIGIN}`).first();
   assert.ok(row);
 
-  // Second explicit call reports "already" (and force re-runs).
+  // Second explicit call reports "already"; a forced re-run after clearing stays "already".
   const already = await w.artichoke({ path: "/v1/artichoke/migrate", body: { id: auth.id, token_id: auth.token_id, decrypt_key: auth.decrypt_key, password: "password123" } });
   assert.equal(already.status, 200, already.text);
   assert.equal(already.json.migration.status, "already");
+  const cleared = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("clientmig").first();
+  assert.equal(cleared.data, JSON.stringify({ v: 2, domains: {} }));
   const forced = await w.artichoke({ path: "/v1/artichoke/migrate", body: { id: auth.id, token_id: auth.token_id, decrypt_key: auth.decrypt_key, password: "password123", force: true } });
   assert.equal(forced.status, 200, forced.text);
-  assert.equal(forced.json.migration.status, "migrated");
+  assert.equal(forced.json.migration.status, "already");
+  assert.equal(forced.json.migration.domains_count, 1);
+  assert.equal(forced.json.migration.items_count, 1);
 });
 
 test("SDK: trySilentSSO()/ensureSession() sign in from the SSO cookie with no input; no cookie → ok:false", async () => {
