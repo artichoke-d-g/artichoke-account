@@ -121,7 +121,23 @@ curl -X POST https://artichoke-account.<subdomain>.workers.dev/v1/admin/series \
 | `SERIES_AUTH_SECRET` | 系列サーバー間 HMAC-SHA256 の共有シークレット（32 文字以上） |
 | `SERIES_SECRET_<ID>`（任意） | 系列ごとに別シークレットにする場合（例 `SERIES_SECRET_SENTARO`） |
 
-`[vars]`: `RP_ID`（WebAuthn RP ID、既定 `artichoke-d-g.github.io`）、`ALLOWED_ORIGINS`（カンマ区切り、既定 `https://artichoke-d-g.github.io,https://search3958.github.io`）、`ARTICHOKE_RETRY_DELAY_MS`（既定 150）。
+`[vars]`: `RP_ID`（WebAuthn RP ID、既定 `artichoke-d-g.github.io`）、`ALLOWED_ORIGINS`（カンマ区切り。コードの既定は `https://artichoke-d-g.github.io,https://search3958.github.io`、`wrangler.toml` は本番用に `https://artichoke.sk-hub.jp`・`https://sk-hub.jp`・`https://account.sk-hub.jp` も列挙）、`ARTICHOKE_RETRY_DELAY_MS`（既定 150）。
+
+### D. Cookie 自動ログイン（中央 SSO）と `POST /v1/sso/bootstrap`
+
+`ALLOWED_ORIGINS` に完全一致するページ（`https://artichoke-d-g.github.io`・`https://search3958.github.io`・`https://artichoke.sk-hub.jp`・`https://sk-hub.jp`・`https://account.sk-hub.jp`）は、中央の HttpOnly Cookie `artichoke_sso` で `/v1/sso/session`・`/v1/sso/issue`・`/v1/sso/check`・`/v1/sso/exchange` を利用できます（`passkey.html` の中継許可オリジンは広げていません）。
+
+SK のようにログインの表側を自系列（Firebase）で持つ系列が中央 SSO セッションを作るための口が `POST /v1/sso/bootstrap` です（`Origin` は `ALLOWED_ORIGINS` のいずれか必須、Cookie を設定するため `Access-Control-Allow-Credentials: true`）。
+
+- 入力: `{ series_id, id, grant }`
+- `grant = base64url(payloadJson) + "." + base64url(HMAC-SHA256(seriesSecret, base64url(payloadJson)))`
+  - `payload = { series_id, id, sub, iat, exp, nonce }`
+  - `series_id` は系列 ID（例 `sk`）、`id` は中央のアカウント ID（例 `sk_` + 小文字の Firebase UID）でリクエストの `id` と完全一致させる。`sub` は系列側の識別子（情報用）。
+  - `iat` / `exp` は **Unix 秒**。`1 <= exp - iat <= 300`（推奨 `exp = iat + 60`）。時計のずれは ±120 秒許容。
+  - `nonce` は `[A-Za-z0-9_-]{16,64}`（18〜24 バイト乱数の base64url を推奨）。`sso_bootstrap_nonces` で単回消費し、再利用は `401 grant_reused`。
+  - HMAC の鍵は系列シークレット（`seriesSecret(env, series)`。SK は `SERIES_SECRET_SK`）を UTF-8 としたもの、署名対象は送信する `base64url(payloadJson)` 文字列そのもの。
+- 検証成功で通常ログインと同じ `{ ok, token_id, decrypt_key, series_id, id, expires_at, ... }` を返し、`Set-Cookie: artichoke_sso=...` を付与します（`mintAndSync` は `created_by: "series-sso"`）。
+- 失敗: 署名不正・形式不正・`series_id`/`id` 不一致・期限切れは `401`（`invalid_grant` / `grant_expired` / `grant_not_yet_valid`）、許可外 Origin は `403 origin_not_allowed`。検証に失敗した grant は nonce を消費しません。
 
 ### B. Sentaro 既存 Worker への後方互換拡張
 

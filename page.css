@@ -81,6 +81,21 @@ body > header > a { color: #000; }
   box-sizing: border-box;
 }
 #app-root .mb-window-content > footer img { margin-inline: auto; }
+#app-root .mb-window-content > footer .acct-footer-policies {
+  margin: 8px auto 0;
+  max-width: 40em;
+  padding: 0 16px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: #5F6368;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#app-root .mb-window-content > footer .acct-footer-policies a {
+  color: #007B7B;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 /* ==========================================================================
    mosaicboard のトーン（Artichoke #00BBBB / #141C24・明るい背景）
@@ -142,6 +157,9 @@ body > header > a { color: #000; }
 #app-root [data-mb-id="gateTrust"] { justify-content: center; flex-wrap: nowrap; gap: 6px; margin-top: 18px; color: var(--mb-on-surface-variant); }
 #app-root [data-mb-id="gateTrust"] .mb-symbol-standalone { font-size: 16px; color: #5F6368; }
 #app-root [data-mb-id="gateTrustText"] { color: var(--mb-on-surface-variant); font-size: 12px; line-height: 1.5; }
+#app-root [data-mb-id="gatePolicyRow"] { justify-content: center; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+#app-root [data-mb-id="gatePolicyRow"] .mb-button { min-height: 32px; padding: 6px 10px; font-size: 12px; }
+#app-root [data-mb-id="gatePolicyNote"] { max-width: 36em; margin-top: 2px; color: var(--mb-on-surface-variant); font-size: 11px; line-height: 1.6; text-align: center; }
 #app-root [data-mb-id="gateActions"] { justify-content: center; flex-wrap: nowrap; gap: 12px; margin-top: 26px; }
 #app-root [data-mb-id="gateStatus"] { margin-top: 18px; min-height: 1.5em; color: #0B5D60; }
 
@@ -330,10 +348,11 @@ body > header > a { color: #000; }
 #app-root [data-mb-id="deleteConfirmBtn"] { background: #C5221F !important; color: #fff !important; }
 #app-root [data-mb-id="deleteConfirmBtn"]:hover { background: #A50E0E !important; }
 
-/* Sentaro の保存容量 */
+/* 保存容量（系列ごとに上限が異なる） */
 #app-root [data-mb-id="usageCard"] .mb-progress { width: 100%; }
 #app-root [data-mb-id="usageSummary"] { font-weight: 500; color: #202124; }
 #app-root [data-mb-id="usageDetail"] { color: var(--mb-on-surface-variant); line-height: 1.6; }
+#app-root [data-mb-id="usageLimitsNote"] { color: var(--mb-on-surface-variant); line-height: 1.65; }
 #app-root [data-mb-id="usageStatus"] { color: #0B5D60; line-height: 1.6; min-height: 1.4em; }
 
 /* ---------- 詳細・開発者向け画面（developer.ui） ---------- */

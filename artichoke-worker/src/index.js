@@ -50,6 +50,29 @@ export const SSO_HANDOFF_TTL_MS = 30 * 1000;
 const SSO_HANDOFF_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
 const SSO_STATE_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
+// Series-grant SSO bootstrap: POST /v1/sso/bootstrap { series_id, id, grant }.
+// A series that has already authenticated its own user (SK: Firebase ID token -> shadow account)
+// signs a short-lived, single-use grant with its series secret. The central Worker verifies it and
+// issues a normal Artichoke login (token_id + decrypt_key) plus the HttpOnly artichoke_sso cookie.
+//
+// Grant format (shared with the series adapter):
+//   grant   = base64url(payloadJson) + "." + base64url(HMAC-SHA256(seriesSecret, base64url(payloadJson)))
+//   payload = { series_id, id, sub, iat, exp, nonce }
+//     series_id : owning series id ("sk")
+//     id        : central account id (e.g. "sk_" + lowercase Firebase uid) — must equal the request id
+//     sub       : series-side subject (Firebase uid); informational
+//     iat, exp  : Unix time in SECONDS; exp - iat must be 1..300 s (recommended: exp = iat + 60)
+//     nonce     : 16-64 chars of [A-Za-z0-9_-] (18-24 random bytes base64url), consumed once
+//   The HMAC key is the series secret as UTF-8 (seriesSecret(env, series), e.g. SERIES_SECRET_SK) and
+//   the signed message is the base64url payload string exactly as sent (no padding).
+// Allowed clock skew for iat/exp: +/-120 seconds.
+export const SSO_BOOTSTRAP_MAX_GRANT_TTL_SEC = 300;
+export const SSO_BOOTSTRAP_CLOCK_SKEW_SEC = 120;
+export const SSO_BOOTSTRAP_NONCE_TTL_MS = 10 * 60 * 1000;
+const SSO_GRANT_PAYLOAD_RE = /^[A-Za-z0-9_-]{2,4096}$/;
+const SSO_GRANT_SIGNATURE_RE = /^[A-Za-z0-9_-]{43}$/;
+const SSO_GRANT_NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
 export const nowMs = () => Date.now();
 
 // ---------------------------------------------------------------------------
@@ -1417,6 +1440,108 @@ async function handleSsoExchange(request, env) {
   return jsonResponse(buildIssuedResponse(minted, { sso: true, via: "handoff", sso_session_expires_at: session.expires_at }));
 }
 
+// Verify a series grant: two base64url parts, HMAC-SHA256 under the series secret (constant-time),
+// payload bound to the requested series_id and id, short lifetime and a +/-120s clock window.
+async function verifySeriesGrant(env, series, { seriesId, id, grant }) {
+  if (typeof grant !== "string" || grant.length === 0 || grant.length > 5000) {
+    throw new ApiError(401, "invalid_grant", "A valid series grant is required.");
+  }
+  const dot = grant.indexOf(".");
+  if (dot <= 0 || dot !== grant.lastIndexOf(".")) {
+    throw new ApiError(401, "invalid_grant", "The series grant is malformed.");
+  }
+  const payloadB64 = grant.slice(0, dot);
+  const signatureB64 = grant.slice(dot + 1);
+  if (!SSO_GRANT_PAYLOAD_RE.test(payloadB64) || !SSO_GRANT_SIGNATURE_RE.test(signatureB64)) {
+    throw new ApiError(401, "invalid_grant", "The series grant is malformed.");
+  }
+  const secret = seriesSecret(env, series);
+  const expected = bytesToBase64Url(await hmacSha256(secret, payloadB64));
+  if (!timingSafeEqual(expected, signatureB64)) {
+    throw new ApiError(401, "invalid_grant", "The series grant signature is invalid.");
+  }
+  let payload;
+  try {
+    payload = JSON.parse(decoder.decode(base64UrlToBytes(payloadB64)));
+  } catch {
+    throw new ApiError(401, "invalid_grant", "The series grant payload is invalid.");
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new ApiError(401, "invalid_grant", "The series grant payload is invalid.");
+  }
+  if (payload.series_id !== seriesId) {
+    throw new ApiError(401, "invalid_grant", "The series grant is for another series.");
+  }
+  if (typeof payload.id !== "string" || payload.id !== id) {
+    throw new ApiError(401, "invalid_grant", "The series grant is for another account.");
+  }
+  if (typeof payload.sub !== "string" || !payload.sub || payload.sub.length > 128) {
+    throw new ApiError(401, "invalid_grant", "The series grant subject is invalid.");
+  }
+  if (typeof payload.nonce !== "string" || !SSO_GRANT_NONCE_RE.test(payload.nonce)) {
+    throw new ApiError(401, "invalid_grant", "The series grant nonce is invalid.");
+  }
+  if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp)) {
+    throw new ApiError(401, "invalid_grant", "The series grant timestamps are invalid.");
+  }
+  const ttl = payload.exp - payload.iat;
+  if (ttl <= 0 || ttl > SSO_BOOTSTRAP_MAX_GRANT_TTL_SEC) {
+    throw new ApiError(401, "invalid_grant", "The series grant lifetime is invalid.");
+  }
+  const nowSec = Math.floor(nowMs() / 1000);
+  if (payload.iat > nowSec + SSO_BOOTSTRAP_CLOCK_SKEW_SEC) {
+    throw new ApiError(401, "grant_not_yet_valid", "The series grant is not valid yet.");
+  }
+  if (payload.exp < nowSec - SSO_BOOTSTRAP_CLOCK_SKEW_SEC) {
+    throw new ApiError(401, "grant_expired", "The series grant has expired.");
+  }
+  return payload;
+}
+
+// Consume the grant nonce exactly once. INSERT OR IGNORE on the PRIMARY KEY makes the check
+// atomic under concurrent requests; a duplicate nonce (replay) is rejected.
+async function consumeBootstrapNonce(env, { nonce, seriesId, userId }) {
+  const now = nowMs();
+  const res = await env.DB.prepare(
+    "INSERT OR IGNORE INTO sso_bootstrap_nonces (nonce, series_id, user_id, expires_at, used_at) VALUES (?,?,?,?,?)"
+  ).bind(nonce, seriesId, userId, now + SSO_BOOTSTRAP_NONCE_TTL_MS, now).run();
+  if (!res || !res.meta || Number(res.meta.changes) !== 1) {
+    throw new ApiError(401, "grant_reused", "This sign-in grant has already been used.");
+  }
+  try {
+    await env.DB.prepare("DELETE FROM sso_bootstrap_nonces WHERE expires_at < ?").bind(now - SSO_BOOTSTRAP_NONCE_TTL_MS).run();
+  } catch { /* best effort */ }
+  return now;
+}
+
+// POST /v1/sso/bootstrap { series_id, id, grant } — SK (or any series with its own sign-in) turns a
+// signed grant into a central login + SSO cookie. Credentialed CORS: only ALLOWED_ORIGINS (exact)
+// and the request must carry one of those Origins.
+async function handleSsoBootstrap(request, env) {
+  const origin = (request.headers.get("Origin") || "").toLowerCase().replace(/\/+$/, "");
+  if (!origin || !isOriginAllowed(env, origin)) {
+    throw new ApiError(403, "origin_not_allowed", "Origin is not allowed.");
+  }
+  const body = await readJsonBody(request);
+  const seriesId = typeof body.series_id === "string" ? body.series_id.trim() : "";
+  if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(seriesId)) {
+    throw new ApiError(400, "invalid_series_id", "A valid series_id is required.");
+  }
+  const series = await getSeries(env, seriesId);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const id = normalizeUserId(body.id);
+  const grant = await verifySeriesGrant(env, series, { seriesId: series.series_id, id, grant: body.grant });
+  await consumeBootstrapNonce(env, { nonce: grant.nonce, seriesId: series.series_id, userId: id });
+
+  const minted = await mintAndSync(env, { id, seriesId: series.series_id, createdBy: "series-sso", loginMode: null });
+  const now = nowMs();
+  const sso = await createSsoSession(env, { userId: id, seriesId: series.series_id, tokenId: minted.tokenId, expiresAt: minted.expiresAt });
+  await audit(env, "sso.bootstrap", { user_id: id, token_id: minted.tokenId, detail: { series_id: series.series_id, via: "series-grant" } });
+  const response = jsonResponse(buildIssuedResponse(minted, { sso: true, via: "series-grant", sso_session_expires_at: sso.expiresAt }));
+  response.headers.append("Set-Cookie", ssoCookieHeader(sso.rawValue, Math.floor((sso.expiresAt - now) / 1000)));
+  return response;
+}
+
 // POST /v1/artichoke/migrate — authenticated client trigger for the series' 0F8 data migration
 // (password or data_access_key supplied by the caller). The login flow already runs the same
 // migration automatically for password logins; this endpoint covers explicit requests.
@@ -1461,6 +1586,19 @@ async function callAccountSeries(env, series, path, payload) {
   } catch {
     throw new ApiError(502, "series_unavailable", "The series server could not be reached.");
   }
+}
+
+// Series responses that mean "this series does not provide storage usage" (not a failure).
+const USAGE_UNSUPPORTED_CODES = new Set([
+  "not_found", "endpoint_not_found", "route_not_found", "unknown_endpoint",
+  "not_implemented", "unsupported", "usage_not_supported",
+]);
+
+function isUsageUnsupportedResponse(res) {
+  if (!res) return false;
+  if (res.status === 404 || res.status === 405 || res.status === 501) return true;
+  const code = res.json && res.json.error && res.json.error.code;
+  return typeof code === "string" && USAGE_UNSUPPORTED_CODES.has(code);
 }
 
 function seriesAccountError(res, fallbackMessage = "The request could not be completed.") {
@@ -1509,7 +1647,12 @@ async function handleAccountInfo(request, env) {
     if (profileRes.status === 404) throw new ApiError(404, "account_not_found", "Account not found.");
     throw seriesAccountError(profileRes, "Could not load the account profile.");
   }
-  if (!(usageRes.status >= 200 && usageRes.status < 300 && usageRes.json && usageRes.json.ok === true)) {
+  // A series may not implement /v1/artichoke/account/usage yet (404 / unsupported). The account
+  // screen must still load: usage is returned as null and the UI hides the progress bar.
+  let usage = null;
+  if (usageRes.status >= 200 && usageRes.status < 300 && usageRes.json && usageRes.json.ok === true) {
+    usage = usageRes.json.usage || null;
+  } else if (!isUsageUnsupportedResponse(usageRes)) {
     throw seriesAccountError(usageRes, "Could not load the account usage.");
   }
   const account = profileRes.json.account || {};
@@ -1520,7 +1663,7 @@ async function handleAccountInfo(request, env) {
       name: typeof account.name === "string" && account.name ? account.name : rec.user_id,
       iconMimeType: account.iconMimeType ?? null,
     },
-    usage: usageRes.json.usage || null,
+    usage,
     series_id: rec.series_id,
     login_mode: rec.login_mode || null,
   });
@@ -1683,6 +1826,7 @@ async function route(request, env, ctx) {
   if (method === "POST" && path === "/v1/sso/issue") return handleSsoIssue(request, env);
   if (method === "GET" && path === "/v1/sso/check") return handleSsoCheck(request, env, url);
   if (method === "POST" && path === "/v1/sso/exchange") return handleSsoExchange(request, env);
+  if (method === "POST" && path === "/v1/sso/bootstrap") return handleSsoBootstrap(request, env);
   if (method === "GET" && path === "/v1/sso/session") return handleSsoSession(request, env);
   if (method === "POST" && path === "/v1/artichoke/migrate") return handleClientMigrate(request, env);
   if (method === "POST" && path === "/v1/account/info") return handleAccountInfo(request, env);

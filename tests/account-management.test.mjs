@@ -540,11 +540,23 @@ test("UI: profile, password, logout-all, delete and Sentaro usage card are wired
   assert.match(ui, /<button id="deleteConfirmBtn"[^>]*on-click="confirmDeleteAccount"/);
   assert.match(ui, /<button id="deleteCancel"[^>]*on-click="cancelDeleteAccount"/);
 
-  // Data & privacy: Sentaro usage card with linear progress bar.
+  // Data & privacy: series-aware storage usage card (Sentaro: 200,000-char cap + progress bar;
+  // SK: no total cap, 1 item <= 100,000 chars -> progress bar hidden by logic.wren).
   assert.match(ui, /<card id="usageCard"/);
-  assert.match(ui, /Sentaro の保存容量/);
-  assert.match(ui, /<progress id="usageProgress" variant="linear" max="200000" value="0" bind="usageValue"\/>/);
+  assert.match(ui, /<text id="usageCardTitle" size="18">保存容量<\/text>/);
+  assert.ok(!ui.includes("Sentaro の保存容量"), "usage card title must be series-neutral");
+  assert.match(ui, /<progress id="usageProgress" variant="linear" max="1" value="0" bind="usageValue"\/>/);
+  assert.ok(!/<progress id="usageProgress"[^>]*max="200000"/.test(ui), "progress max must not be fixed to Sentaro's 200000");
   assert.match(ui, /<text id="usageSummary" bind="usageSummary"/);
+  assert.match(ui, /<text id="usageLimitsNote"[^>]*>保存の上限は系列ごとに異なります。Sentaro: 200,000 文字 \/ SK: 合計上限なし（1項目 100,000 文字まで）/);
+  // Policy links: Sentaro (existing) + SK; the typo "系列のの" is fixed; Artichoke follows each series' terms.
+  assert.match(ui, /<button id="policyBtn"[^>]*on-click="openPolicies"/);
+  assert.match(ui, /<button id="policySkBtn"[^>]*on-click="openPoliciesSk"/);
+  assert.ok(!ui.includes("系列のの"), "policy text typo must be fixed");
+  assert.match(ui, /Artichoke 名義の規約ページは準備中です/);
+  // Gate: both policy links are reachable before login too.
+  assert.match(ui, /<button id="gatePolicySentaro"[^>]*on-click="openPolicies"/);
+  assert.match(ui, /<button id="gatePolicySk"[^>]*on-click="openPoliciesSk"/);
   // The developer entry and 0F8 migration guidance stay in place.
   assert.match(ui, /<button id="openDeveloper"[^>]*transition="fullscreen"/);
   assert.match(ui, /<card id="migrateCard"/);
@@ -559,6 +571,10 @@ test("UI: profile, password, logout-all, delete and Sentaro usage card are wired
   assert.match(wren, /bridgeCall\("logoutall"/);
   assert.match(wren, /bridgeCall\("deleteacct"/);
   assert.match(wren, /UI\.set\("usageValue", n\)/);
+  assert.match(wren, /DOM\.setAttr\("usageProgress", "max", mx\)/);
+  assert.match(wren, /UI\.hide\("usageProgress"\)/);
+  assert.match(wren, /openPoliciesSk\(\)/);
+  assert.match(wren, /Location\.open\("https:\/\/sk-hub\.jp\/policies\/", true\)/);
   assert.match(wren, /UI\.hide\("logoutAllConfirm"\)/);
   assert.match(wren, /UI\.hide\("deleteConfirm"\)/);
   assert.match(wren, /UI\.set\("profileName", m\["name"\]\)/);
@@ -579,6 +595,9 @@ test("UI: profile, password, logout-all, delete and Sentaro usage card are wired
   assert.match(host, /client\.logoutAllDevices\(/);
   assert.match(host, /client\.deleteAccount\(/);
   assert.match(host, /使用量 \$\{formatNumber\(usedChars\)\} 文字 \/ 上限/);
+  assert.match(host, /上限なし（1項目 \$\{formatNumber\(perItemChars\)\} 文字まで）/);
+  assert.match(host, /https:\/\/sk-hub\.jp\/policies\//);
+  assert.match(host, /function ensureFooterPolicyLinks\(footer\)/);
 
   // SDK methods.
   for (const method of ["getAccountInfo", "updateDisplayName", "changePassword", "logoutAllDevices", "deleteAccount"]) {
