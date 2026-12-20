@@ -57,7 +57,7 @@
               <text id="profileName" bind="profileName" size="16">—</text>
             </row>
             <text id="displayNameTitle" size="13">新しいアカウント名</text>
-            <input id="displayNameInput" bind="displayNameInput" placeholder="例: せんたろう"/>
+            <input id="displayNameInput" bind="displayNameInput" placeholder="新しい名前"/>
             <button id="displayNameSave" variant="filled" size="m" on-click="saveDisplayName">アカウント名を保存</button>
             <text id="profileStatus" bind="profileStatus" size="13"></text>
           </card>
@@ -210,8 +210,8 @@
               <icon name="file" size="24"/>
               <text id="policyCardTitle" size="18">プライバシーと利用規約</text>
             </row>
-            <text id="policyCardText" size="13">Artichoke Account の利用規約と、個人情報の取り扱いについて確認できます。</text>
-            <button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">利用規約・個人情報処理政策を見る</button>
+            <text id="policyCardText" size="13">Artichoke Account が利用できる系列のの利用規約と、個人情報の取り扱いについて確認できます。</text>
+            <button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">Sentaroの利用規約および個人情報処理政策を見る</button>
           </card>
 
           <card id="developerCard" spacing="10">
