@@ -1,6 +1,8 @@
 // Static UI hosted directly by the Artichoke worker:
-//   /login         (also /ui/login)  — login screen HTML host (ID+password / passkey / both)
+//   /login         (also /ui/login)  — login screen HTML host (password / passkey — 2 choices)
 //   /login.js                        — login screen script (strict CSP: external script only)
+//   Password and passkey are the two login choices here; an account may have either or both set,
+//   but the screen never asks for both at once (the API's legacy mode "both" is not exposed).
 //   /logout, /logout.html            — logout confirmation UI
 //   /logout.js                       — logout UI script
 // Copies of the static pages live in artichoke-sdk/ (keep in sync).
@@ -31,7 +33,7 @@ export const LOGIN_HTML = `<!doctype html>
   .field span { display: block; margin-bottom: 6px; font-weight: 600; }
   input, select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--field); color: var(--ink); font-size: 15px; font-family: inherit; }
   input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0 14px; padding: 4px; border-radius: 12px; background: var(--track); }
+  .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 4px 0 14px; padding: 4px; border-radius: 12px; background: var(--track); }
   .mode { padding: 8px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
   .mode[aria-selected="true"] { background: var(--brand); color: var(--brand-ink); }
   .hint { font-size: 12px; line-height: 1.5; color: var(--muted); margin: 2px 0 0; min-height: 1.5em; }
@@ -50,7 +52,7 @@ export const LOGIN_HTML = `<!doctype html>
 <main class="card">
   <div class="brand"><span class="mark" aria-hidden="true"></span>Artichoke Account</div>
   <h1>ログイン</h1>
-  <p class="lead">系列を選んで、ID でログインします。</p>
+  <p class="lead">系列を選んで、パスワードかパスキーでログインします。</p>
   <form id="login-form" novalidate>
     <label class="field" for="series"><span>系列</span>
       <select id="series" name="series">
@@ -60,7 +62,6 @@ export const LOGIN_HTML = `<!doctype html>
     <div class="modes" role="tablist" aria-label="ログイン方式">
       <button type="button" class="mode" id="mode-password" data-mode="password" role="tab" aria-selected="true">パスワード</button>
       <button type="button" class="mode" id="mode-passkey" data-mode="passkey" role="tab" aria-selected="false">パスキー</button>
-      <button type="button" class="mode" id="mode-both" data-mode="both" role="tab" aria-selected="false">両方</button>
     </div>
     <label class="field" for="id"><span>ID</span>
       <input id="id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required>
@@ -132,30 +133,26 @@ export const LOGIN_JS = `(function () {
   }
 
   function setMode(next) {
-    if (next !== "password" && next !== "passkey" && next !== "both") return;
+    if (next !== "password" && next !== "passkey") return;
     mode = next;
     for (var i = 0; i < modeButtons.length; i++) {
       var btn = modeButtons[i];
       btn.setAttribute("aria-selected", btn.getAttribute("data-mode") === mode ? "true" : "false");
     }
-    var needsPassword = mode === "password" || mode === "both";
+    var needsPassword = mode === "password";
     passwordField.hidden = !needsPassword;
     passwordInput.required = needsPassword;
     if (mode === "password") {
       modeHint.textContent = "ID とパスワードでログインします。";
       submitBtn.textContent = "ログイン";
-    } else if (mode === "passkey") {
+    } else {
       modeHint.textContent = "この端末に登録したパスキーでログインします。";
       submitBtn.textContent = "パスキーでログイン";
-    } else {
-      modeHint.textContent = "パスワードとパスキーの両方で確認します。";
-      submitBtn.textContent = "両方でログイン";
     }
   }
 
   var requestedMode = params.get("mode") || "password";
-  if (requestedMode === "password" || requestedMode === "passkey" || requestedMode === "both") setMode(requestedMode);
-  else setMode("password");
+  setMode(requestedMode === "passkey" ? "passkey" : "password");
 
   for (var m = 0; m < modeButtons.length; m++) {
     modeButtons[m].addEventListener("click", function (ev) {
@@ -279,19 +276,19 @@ export const LOGIN_JS = `(function () {
     var seriesId = seriesSelect.value;
     var password = passwordInput.value || "";
     if (!id) { setStatus("ID を入力してください。", true); idInput.focus(); return; }
-    if ((mode === "password" || mode === "both") && !password) {
+    if (mode === "password" && !password) {
       setStatus("パスワードを入力してください。", true);
       passwordInput.focus();
       return;
     }
     setStatus("確認しています…", false);
     setBusy(true);
-    var assertionPromise = (mode === "passkey" || mode === "both")
+    var assertionPromise = mode === "passkey"
       ? getAssertion(id, seriesId)
       : Promise.resolve(null);
     assertionPromise.then(function (assertion) {
       var body = { series_id: seriesId, id: id, mode: mode };
-      if (mode === "password" || mode === "both") body.password = password;
+      if (mode === "password") body.password = password;
       if (assertion) body.passkey = assertion;
       return postJson("/v1/auth/login", body);
     }).then(function (res) {

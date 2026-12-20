@@ -49,30 +49,26 @@
   }
 
   function setMode(next) {
-    if (next !== "password" && next !== "passkey" && next !== "both") return;
+    if (next !== "password" && next !== "passkey") return;
     mode = next;
     for (var i = 0; i < modeButtons.length; i++) {
       var btn = modeButtons[i];
       btn.setAttribute("aria-selected", btn.getAttribute("data-mode") === mode ? "true" : "false");
     }
-    var needsPassword = mode === "password" || mode === "both";
+    var needsPassword = mode === "password";
     passwordField.hidden = !needsPassword;
     passwordInput.required = needsPassword;
     if (mode === "password") {
       modeHint.textContent = "ID とパスワードでログインします。";
       submitBtn.textContent = "ログイン";
-    } else if (mode === "passkey") {
+    } else {
       modeHint.textContent = "この端末に登録したパスキーでログインします。";
       submitBtn.textContent = "パスキーでログイン";
-    } else {
-      modeHint.textContent = "パスワードとパスキーの両方で確認します。";
-      submitBtn.textContent = "両方でログイン";
     }
   }
 
   var requestedMode = params.get("mode") || "password";
-  if (requestedMode === "password" || requestedMode === "passkey" || requestedMode === "both") setMode(requestedMode);
-  else setMode("password");
+  setMode(requestedMode === "passkey" ? "passkey" : "password");
 
   for (var m = 0; m < modeButtons.length; m++) {
     modeButtons[m].addEventListener("click", function (ev) {
@@ -196,19 +192,19 @@
     var seriesId = seriesSelect.value;
     var password = passwordInput.value || "";
     if (!id) { setStatus("ID を入力してください。", true); idInput.focus(); return; }
-    if ((mode === "password" || mode === "both") && !password) {
+    if (mode === "password" && !password) {
       setStatus("パスワードを入力してください。", true);
       passwordInput.focus();
       return;
     }
     setStatus("確認しています…", false);
     setBusy(true);
-    var assertionPromise = (mode === "passkey" || mode === "both")
+    var assertionPromise = mode === "passkey"
       ? getAssertion(id, seriesId)
       : Promise.resolve(null);
     assertionPromise.then(function (assertion) {
       var body = { series_id: seriesId, id: id, mode: mode };
-      if (mode === "password" || mode === "both") body.password = password;
+      if (mode === "password") body.password = password;
       if (assertion) body.passkey = assertion;
       return postJson("/v1/auth/login", body);
     }).then(function (res) {

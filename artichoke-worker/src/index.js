@@ -896,7 +896,11 @@ export default {
       const url = new URL(request.url);
       const path = url.pathname.replace(/\/+$/, "") || "/";
       const isStatic = path === "/login" || path === "/ui/login" || path === "/login.js" || path === "/logout" || path === "/logout.html" || path === "/logout.js" || path === "/health";
-      if (!isStatic && origin && !isOriginAllowed(env, origin)) {
+      // The Worker-hosted login screen (/login) posts to its own origin's API (/v1/auth/login,
+      // /v1/auth/passkey/options). Browsers attach an Origin header to those POSTs, so the
+      // Worker's own origin is accepted in addition to the ALLOWED_ORIGINS host pages.
+      const sameOrigin = !!origin && origin.toLowerCase() === url.origin.toLowerCase();
+      if (!isStatic && origin && !sameOrigin && !isOriginAllowed(env, origin)) {
         return jsonResponse({ ok: false, error: { code: "origin_not_allowed", message: "Origin is not allowed." } }, 403);
       }
       const response = await route(request, env, ctx);

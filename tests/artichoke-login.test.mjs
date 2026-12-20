@@ -123,7 +123,7 @@ test("login failure: wrong password is rejected, token marked rejected, other se
   assert.equal(own.n, 0, "pending token removed when verification fails");
 });
 
-test("login modes: passkey registration/authentication and 'both' (MFA)", async () => {
+test("login modes: passkey registration/authentication and legacy 'both' (backend compatibility)", async () => {
   // Enroll passkey for alice using her active password-login credentials.
   const creds = (await w.login("alice")).json;
   const optRes = await w.artichoke({ path: "/v1/passkeys/register/options", body: { id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key } });
@@ -316,6 +316,24 @@ test("logout UI page, CSP, origin allowlist and CORS headers", async () => {
   const allowed = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: "https://artichoke-d-g.github.io" });
   assert.equal(allowed.headers.get("access-control-allow-origin"), "https://artichoke-d-g.github.io");
 
+  // The Worker's own origin (where /login is hosted) is accepted for its same-origin API calls:
+  // browsers send Origin: <worker origin> on the login screen's POSTs to /v1/auth/login.
+  const selfOrigin = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: "https://artichoke.example" });
+  assert.notEqual(selfOrigin.json?.error?.code, "origin_not_allowed", "same-origin request from /login must not be rejected");
+  assert.equal(selfOrigin.status, 400);
+  assert.equal(selfOrigin.json.error.code, "unknown_series");
+  const selfPasskeyOpts = await w.artichoke({ path: "/v1/auth/passkey/options", body: {}, origin: "https://artichoke.example" });
+  assert.notEqual(selfPasskeyOpts.json?.error?.code, "origin_not_allowed");
+  assert.equal(selfPasskeyOpts.json.error.code, "unknown_series");
+  // A production-shaped host: same origin passes, a different host is still rejected.
+  const prodBase = "https://artichoke-account.artichoke-dg.workers.dev";
+  const prodSelf = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: prodBase, base: prodBase });
+  assert.equal(prodSelf.status, 400);
+  assert.equal(prodSelf.json.error.code, "unknown_series");
+  const prodOther = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: "https://artichoke.example", base: prodBase });
+  assert.equal(prodOther.status, 403);
+  assert.equal(prodOther.json.error.code, "origin_not_allowed");
+
   const adminNoAuth = await w.artichoke({ path: "/v1/admin/series", body: {} });
   assert.equal(adminNoAuth.status, 401);
   assert.equal(adminNoAuth.json.error.code, "admin_unauthorized");
@@ -323,7 +341,7 @@ test("logout UI page, CSP, origin allowlist and CORS headers", async () => {
   assert.equal(adminWrong.status, 401);
 });
 
-test("login HTML host page: /login, /ui/login, CSP, brand, 3 mode switch and series selector (Sentaro)", async () => {
+test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (password/passkey) and series selector (Sentaro)", async () => {
   for (const path of ["/login", "/ui/login"]) {
     const page = await w.artichoke({ method: "GET", path });
     assert.equal(page.status, 200, `${path} must be 200`);
@@ -342,14 +360,18 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 3 mode switch and ser
     assert.match(page.text, /#00BBBB/i);
     assert.match(page.text, /#141C24/i);
     assert.match(page.text, /backdrop-filter:\s*blur/);
-    // Mode switch: password / passkey / both + series selection (Sentaro)
-    for (const id of ["login-form", "series", "mode-password", "mode-passkey", "mode-both", "id", "password", "password-field", "submit", "cancel", "status"]) {
+    // Mode switch: password / passkey only (2 choices) + series selection (Sentaro)
+    for (const id of ["login-form", "series", "mode-password", "mode-passkey", "id", "password", "password-field", "submit", "cancel", "status"]) {
       assert.match(page.text, new RegExp(`id="${id}"`), `missing element #${id}`);
     }
     assert.match(page.text, /<option value="sentaro"[^>]*>Sentaro<\/option>/);
     assert.match(page.text, /data-mode="password"/);
     assert.match(page.text, /data-mode="passkey"/);
-    assert.match(page.text, /data-mode="both"/);
+    assert.ok(!/data-mode="both"/.test(page.text), "the 'both' login tab must be removed");
+    assert.ok(!/mode-both/.test(page.text), "no 'mode-both' button may remain");
+    assert.ok(!page.text.includes("両方"), "the login page must not mention '両方' anymore");
+    assert.match(page.text, /grid-template-columns:\s*repeat\(2,\s*1fr\)/);
+    assert.match(page.text, /パスワードかパスキーでログインします/);
     // Only external script (strict CSP); no inline handlers or inline script blocks.
     assert.match(page.text, /<script src="\/login\.js"><\/script>/);
     assert.ok(!/<script(?![^>]*\bsrc=)/i.test(page.text), "login page must not contain inline scripts");
@@ -372,6 +394,8 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 3 mode switch and ser
   assert.match(js.text, /data-origins/);
   assert.match(js.text, /\/\^\[A-Za-z0-9_-\]\{16,64\}\$\/\.test\(nonce\)/);
   assert.match(js.text, /textContent/);
+  assert.ok(!/\bboth\b/.test(js.text), "login.js must not expose the legacy 'both' mode");
+  assert.ok(!js.text.includes("両方"), "login.js must not mention '両方'");
   assert.ok(!/\b(innerHTML|outerHTML|document\.write|insertAdjacentHTML|eval|Function\()/.test(js.text), "login JS must not use unsafe DOM sinks");
   // The password value is only sent to /v1/auth/login, never posted to the host window.
   assert.ok(!/postMessage\([^)]*password/i.test(js.text));

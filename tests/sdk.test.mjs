@@ -402,13 +402,13 @@ test("SDK: login via Worker-hosted login UI (/login) — iframe/popup, strict or
   assert.equal(c2.isLoggedIn(), false);
   assert.equal(fakeWin.iframes.length, 0);
 
-  // Popup presentation + loginMode query parameter (both) and a custom login UI URL.
-  const popupPending = c2.loginWithUI({ mode: "popup", loginMode: "both" });
+  // Popup presentation + loginMode query parameter (passkey) and a custom login UI URL.
+  const popupPending = c2.loginWithUI({ mode: "popup", loginMode: "passkey" });
   await new Promise((r) => setTimeout(r, 5));
   const popup = fakeWin.popups.at(-1);
   const pUrl = new URL(popup.url);
   assert.equal(pUrl.pathname, "/login");
-  assert.equal(pUrl.searchParams.get("mode"), "both");
+  assert.equal(pUrl.searchParams.get("mode"), "passkey");
   assert.equal(pUrl.searchParams.get("series"), "sentaro");
   const pNonce = pUrl.searchParams.get("nonce");
   fakeWin.dispatch({ origin: "https://artichoke.example", source: popup, data: { source: "artichoke-login", type: "artichoke-login-success", nonce: pNonce, credentials } });
@@ -420,6 +420,8 @@ test("SDK: login via Worker-hosted login UI (/login) — iframe/popup, strict or
   const c3 = makeClient({ loginUiUrl: "https://artichoke.example/ui/login" });
   assert.equal(c3.loginUiUrl, "https://artichoke.example/ui/login");
   await assert.rejects(() => c2.loginWithUI({ loginMode: "nope" }), (err) => err.code === "invalid_mode");
+  // The UI offers only password / passkey — the legacy 'both' mode is no longer accepted there.
+  await assert.rejects(() => c2.loginWithUI({ loginMode: "both" }), (err) => err.code === "invalid_mode" && /password or passkey/.test(err.message));
 });
 
 test("SDK: cross-origin host page sends its own origin (not the API origin) to login/logout UI", async () => {
