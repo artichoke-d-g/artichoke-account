@@ -23,18 +23,30 @@ test("main.ui: usage card is series-neutral, progress max is dynamic, limit note
   assert.ok(!/Sentaro に保存しているデータの使用量と上限です/.test(ui), "the old Sentaro-only usage lead must be gone");
   assert.match(ui, /<progress id="usageProgress" variant="linear" max="1" value="0" bind="usageValue"\/>/);
   assert.ok(!/<progress id="usageProgress"[^>]*max="200000"/.test(ui), "progress max must not be fixed to 200000");
-  assert.match(ui, /<text id="usageLimitsNote" size="12">保存の上限は系列ごとに異なります。Sentaro: 200,000 文字 \/ SK: 合計上限なし（1項目 100,000 文字まで）。上限は変更されることがあります。<\/text>/);
+  assert.match(ui, /<text id="usageLimitsNote" size="12">保存の上限はサービスごとに異なります。Sentaro: 200,000 文字 \/ SK Hub: 合計上限なし（1項目 100,000 文字まで）。上限は変更されることがあります。<\/text>/);
 
   // Policy card: Sentaro link kept, SK link added, Artichoke-follows-series-terms wording, typo removed.
   assert.match(ui, /<button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">Sentaro の利用規約・個人情報処理政策を見る<\/button>/);
   assert.match(ui, /<button id="policySkBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPoliciesSk">SK の利用規約・プライバシーポリシーを見る<\/button>/);
   assert.ok(!ui.includes("系列のの"), "typo 系列のの must be fixed");
-  assert.match(ui, /Artichoke Account は、利用する系列の利用規約およびプライバシーポリシーに従って提供されます。Artichoke 名義の規約ページは準備中です。/);
+  assert.match(ui, /Artichoke Account は、利用するサービスの利用規約およびプライバシーポリシーに従って提供されます。Artichoke 名義の規約ページは準備中です。/);
 
   // Gate (logged out): both policy links and the series-terms note.
   assert.match(ui, /<button id="gatePolicySentaro" variant="text" size="s" on-click="openPolicies">Sentaro の規約<\/button>/);
   assert.match(ui, /<button id="gatePolicySk" variant="text" size="s" on-click="openPoliciesSk">SK の規約<\/button>/);
-  assert.match(ui, /<text id="gatePolicyNote" size="11">Artichoke Account は、利用する系列の利用規約とプライバシーポリシーに従って提供されます。<\/text>/);
+  assert.match(ui, /<text id="gatePolicyNote" size="11">Artichoke Account は、利用するサービスの利用規約とプライバシーポリシーに従って提供されます。<\/text>/);
+});
+
+test("main.ui: shows which service the account is connected with (seriesBadge) and a SK Hub gate hint; visible text no longer says 系列", async () => {
+  const ui = await read("app/main.ui");
+  // ログイン後のホーム（あいさつの横）に、どのサービスで接続しているかのバッジ。
+  assert.match(ui, /<text id="seriesBadge" bind="seriesBadge" size="11"><\/text>/);
+  assert.ok(ui.indexOf("id=\"seriesBadge\"") > ui.indexOf("id=\"helloSub\""), "badge belongs under the greeting");
+  // 未ログインのゲートに、SK Hub のアカウント画面から入れる旨の案内 1 行（SK 側のボタン名と合わせる）。
+  assert.match(ui, /<text id="gateSkHint" size="12">SK Hub から来た場合は、SK Hub のアカウント画面で Artichoke Account の「接続する」を押し、「許可する」を選ぶと、この画面にそのまま入れます。<\/text>/);
+  // 画面に出る文には「系列」と書かない（SK は SK Hub、Sentaro は Sentaro と呼ぶ）。
+  assert.ok(!ui.includes("系列"), "visible UI text must not use 系列");
+  assert.ok(ui.includes("SK Hub"), "uses the SK Hub name");
 });
 
 test("logic.wren: hides progress when limitChars is null / usage is missing, sets max dynamically, opens both policy pages", async () => {
@@ -52,6 +64,14 @@ test("logic.wren: hides progress when limitChars is null / usage is missing, set
   assert.match(wren, /UI\.set\("usageCardText", m\["usageLead"\]\)/);
   assert.match(wren, /UI\.set\("usageSummary", m\["usageSummary"\]\)/);
   assert.match(wren, /UI\.set\("usageDetail", m\["usageDetail"\]\)/);
+  // Series badge: SK Hub / Sentaro label, hidden when unknown, applied from the session and refreshed from account info.
+  assert.match(wren, /if \(seriesId == "sk"\) return "SK Hub"/);
+  assert.match(wren, /if \(seriesId == "sentaro"\) return "Sentaro"/);
+  assert.match(wren, /UI\.set\("seriesBadge", label \+ " で接続中"\)/);
+  assert.match(wren, /UI\.show\("seriesBadge"\)/);
+  assert.match(wren, /UI\.hide\("seriesBadge"\)/);
+  assert.match(wren, /setSeriesBadge\(m\["seriesId"\]\)/);
+  assert.match(wren, /if \(m\["series"\] != null && m\["series"\] != ""\) setSeriesBadge\(m\["series"\]\)/);
   // Policy handlers.
   assert.match(wren, /openPolicies\(\) \{\s*Location\.open\("https:\/\/search3958\.github\.io\/policies\/", true\)\s*\}/);
   assert.match(wren, /openPoliciesSk\(\) \{\s*Location\.open\("https:\/\/sk-hub\.jp\/policies\/", true\)\s*\}/);
@@ -63,7 +83,10 @@ test("host.js: account info formats Sentaro (limit 200000), SK (limitChars null 
   // Signature takes series_id and usage (which may be null).
   assert.match(host, /function accountInfoLines\(account, usage, seriesIdRaw\)/);
   assert.match(host, /const hasUsage = !!usage && typeof usage === "object" && !Array\.isArray\(usage\)/);
-  assert.match(host, /const seriesName = seriesId === "sentaro" \? "Sentaro" : seriesId === "sk" \? "SK"/);
+  assert.match(host, /const seriesName = seriesId === "sentaro" \? "Sentaro" : seriesId === "sk" \? "SK Hub"/);
+  // sessionLines passes the service id so the home screen can show the badge right after login.
+  assert.match(host, /line\("seriesId", creds\.series_id \|\| ""\)/);
+  assert.ok(!host.includes("一部の系列と未同期") && !host.includes('"同期済み（全系列）"'), "visible dev wording no longer says 系列");
   // hasUsage=false -> notice lines, no crash.
   assert.match(host, /line\("usageAvailable", "0"\)/);
   assert.match(host, /に保存しているデータの使用量を取得できませんでした。/);
@@ -117,6 +140,8 @@ test("schema.sql + index.js: sso_bootstrap_nonces table and /v1/sso/bootstrap ro
   }
   const index = await read("artichoke-worker/src/index.js");
   assert.match(index, /if \(method === "POST" && path === "\/v1\/sso\/bootstrap"\) return handleSsoBootstrap\(request, env\);/);
+  assert.match(index, /if \(method === "POST" && path === "\/v1\/sso\/bootstrap-form"\) return handleSsoBootstrapForm\(request, env\);/);
+  assert.match(index, /form_bootstrap: true/);
   assert.match(index, /createBy: "series-sso"|createdBy: "series-sso"/);
   assert.match(index, /INSERT OR IGNORE INTO sso_bootstrap_nonces/);
   assert.match(index, /function isUsageUnsupportedResponse\(res\)/);

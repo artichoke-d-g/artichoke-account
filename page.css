@@ -154,6 +154,7 @@ body > header > a { color: #000; }
 #app-root [data-mb-id="gateLogo"] { width: 64px; height: 64px; border-radius: 18px; margin-bottom: 22px; }
 #app-root [data-mb-id="gateTitle"] { font-weight: 500; letter-spacing: -0.02em; line-height: 1.2; margin: 0; }
 #app-root [data-mb-id="gateLead"] { max-width: 32em; margin-top: 14px; color: var(--mb-on-surface-variant); line-height: 1.75; text-wrap: balance; }
+#app-root [data-mb-id="gateSkHint"] { max-width: 36em; margin-top: 12px; padding: 6px 12px; border-radius: 12px; background: rgba(0, 187, 187, .08); color: #0B5D60; font-size: 12px; line-height: 1.65; text-align: center; }
 #app-root [data-mb-id="gateTrust"] { justify-content: center; flex-wrap: nowrap; gap: 6px; margin-top: 18px; color: var(--mb-on-surface-variant); }
 #app-root [data-mb-id="gateTrust"] .mb-symbol-standalone { font-size: 16px; color: #5F6368; }
 #app-root [data-mb-id="gateTrustText"] { color: var(--mb-on-surface-variant); font-size: 12px; line-height: 1.5; }
@@ -238,6 +239,8 @@ body > header > a { color: #000; }
 #app-root [data-mb-id="helloText"] { gap: 2px; min-width: 0; }
 #app-root [data-mb-id="greeting"] { font-weight: 500; letter-spacing: -0.015em; line-height: 1.3; overflow-wrap: anywhere; }
 #app-root [data-mb-id="helloSub"] { color: var(--mb-on-surface-variant); }
+/* どのサービス（SK Hub / Sentaro）のアカウントで接続しているかのバッジ。使用量カードの呼び名とそろえる。 */
+#app-root [data-mb-id="seriesBadge"] { align-self: flex-start; display: inline-flex; align-items: center; margin-top: 2px; padding: 2px 10px; border-radius: 999px; background: rgba(0, 187, 187, .12); color: #0B5D60; font-size: 11px; font-weight: 600; line-height: 1.5; }
 #app-root [data-mb-id="homeLead"] { color: var(--mb-on-surface-variant); line-height: 1.75; max-width: 42em; }
 
 #app-root [data-mb-id="homeCards"] { gap: 16px; }

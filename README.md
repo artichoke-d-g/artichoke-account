@@ -138,6 +138,12 @@ SK のようにログインの表側を自系列（Firebase）で持つ系列が
   - HMAC の鍵は系列シークレット（`seriesSecret(env, series)`。SK は `SERIES_SECRET_SK`）を UTF-8 としたもの、署名対象は送信する `base64url(payloadJson)` 文字列そのもの。
 - 検証成功で通常ログインと同じ `{ ok, token_id, decrypt_key, series_id, id, expires_at, ... }` を返し、`Set-Cookie: artichoke_sso=...` を付与します（`mintAndSync` は `created_by: "series-sso"`）。
 - 失敗: 署名不正・形式不正・`series_id`/`id` 不一致・期限切れは `401`（`invalid_grant` / `grant_expired` / `grant_not_yet_valid`）、許可外 Origin は `403 origin_not_allowed`。検証に失敗した grant は nonce を消費しません。
+- **トップレベルフォーム版 `POST /v1/sso/bootstrap-form`**（Safari/ITP 向け）: 系列のページが隠しフォームで直接この Worker へ遷移し、`application/x-www-form-urlencoded` で `{ series_id, id, grant, return_to }` を POST します。サードパーティ Cookie を拒否するブラウザ（Safari/ITP）では、クロスサイト fetch の `Set-Cookie` が保存されないため、この経路で Worker オリジンをファーストパーティとして `artichoke_sso` Cookie を保存します。
+  - `Origin` は `ALLOWED_ORIGINS` のいずれか必須（ブラウザが付ける Origin を検証。フォーム POST なので CSRF 対策も兼ねる）。grant はリクエスト本文にのみ載せ、URL には出しません（単回・60 秒は通常の bootstrap と同じ）。
+  - `return_to` は HTTPS かつ `ALLOWED_ORIGINS` の完全一致オリジン（`/v1/sso/check` と同じ検証。フラグメントは捨てる）。
+  - 成功時は 302 で `return_to` に戻り、`Set-Cookie: artichoke_sso=...`（HttpOnly / Secure / SameSite=None）、`Cache-Control: no-store`、`Referrer-Policy: no-referrer` を付けます。応答本文・リダイレクト先 URL に `token_id` / `decrypt_key` / grant は含めません。着地したページは既存の `trySilentSSO` または Safari/ITP のトップレベル往復（`/v1/sso/check` → `#artichoke_sso_code` → `/v1/sso/exchange`）でログインします。
+  - `GET /v1/sso/session` の応答に `form_bootstrap: true` を入れています（系列のページが「フォーム版が対応済みか」を確かめるための目印）。
+  - 失敗時は通常の API と同じ JSON エラー（`403 origin_not_allowed` / `400 invalid_return_to` / `415 form_required` / `401 invalid_grant` 等）を返します。
 
 ### B. Sentaro 既存 Worker への後方互換拡張
 

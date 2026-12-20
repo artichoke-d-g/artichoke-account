@@ -1305,12 +1305,14 @@ function withCors(response, request, env) {
 // ---------------------------------------------------------------------------
 
 // GET /v1/sso/session — is this browser's central SSO cookie usable right now?
+// `form_bootstrap` tells a series page that POST /v1/sso/bootstrap-form exists (the top-level
+// form fallback for browsers that drop the cookie set by a cross-site fetch, e.g. Safari/ITP).
 async function handleSsoSession(request, env) {
   const resolved = await resolveSsoSession(env, request);
-  if (!resolved) return jsonResponse({ ok: true, authenticated: false });
+  if (!resolved) return jsonResponse({ ok: true, authenticated: false, form_bootstrap: true });
   return jsonResponse({
     ok: true, authenticated: true, id: resolved.session.user_id, series_id: resolved.session.series_id,
-    expires_at: resolved.session.expires_at,
+    expires_at: resolved.session.expires_at, form_bootstrap: true,
   });
 }
 
@@ -1514,6 +1516,19 @@ async function consumeBootstrapNonce(env, { nonce, seriesId, userId }) {
   return now;
 }
 
+// Shared by POST /v1/sso/bootstrap (fetch) and POST /v1/sso/bootstrap-form (top-level form).
+// Verifies the signed series grant, consumes its nonce once, mints a normal login token and
+// creates the central SSO session behind the HttpOnly artichoke_sso cookie.
+async function completeSeriesBootstrap(env, { series, id, grant, via }) {
+  const verified = await verifySeriesGrant(env, series, { seriesId: series.series_id, id, grant });
+  await consumeBootstrapNonce(env, { nonce: verified.nonce, seriesId: series.series_id, userId: id });
+  const minted = await mintAndSync(env, { id, seriesId: series.series_id, createdBy: "series-sso", loginMode: null });
+  const now = nowMs();
+  const sso = await createSsoSession(env, { userId: id, seriesId: series.series_id, tokenId: minted.tokenId, expiresAt: minted.expiresAt });
+  await audit(env, "sso.bootstrap", { user_id: id, token_id: minted.tokenId, detail: { series_id: series.series_id, via } });
+  return { minted, sso, now };
+}
+
 // POST /v1/sso/bootstrap { series_id, id, grant } — SK (or any series with its own sign-in) turns a
 // signed grant into a central login + SSO cookie. Credentialed CORS: only ALLOWED_ORIGINS (exact)
 // and the request must carry one of those Origins.
@@ -1530,14 +1545,54 @@ async function handleSsoBootstrap(request, env) {
   const series = await getSeries(env, seriesId);
   if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
   const id = normalizeUserId(body.id);
-  const grant = await verifySeriesGrant(env, series, { seriesId: series.series_id, id, grant: body.grant });
-  await consumeBootstrapNonce(env, { nonce: grant.nonce, seriesId: series.series_id, userId: id });
-
-  const minted = await mintAndSync(env, { id, seriesId: series.series_id, createdBy: "series-sso", loginMode: null });
-  const now = nowMs();
-  const sso = await createSsoSession(env, { userId: id, seriesId: series.series_id, tokenId: minted.tokenId, expiresAt: minted.expiresAt });
-  await audit(env, "sso.bootstrap", { user_id: id, token_id: minted.tokenId, detail: { series_id: series.series_id, via: "series-grant" } });
+  const { minted, sso, now } = await completeSeriesBootstrap(env, {
+    series, id, grant: body.grant, via: "series-grant",
+  });
   const response = jsonResponse(buildIssuedResponse(minted, { sso: true, via: "series-grant", sso_session_expires_at: sso.expiresAt }));
+  response.headers.append("Set-Cookie", ssoCookieHeader(sso.rawValue, Math.floor((sso.expiresAt - now) / 1000)));
+  return response;
+}
+
+// Top-level form fallback: a series page submits { series_id, id, grant, return_to } as an HTML
+// form POST so the browser itself navigates to the Worker origin (first-party). Safari/ITP does not
+// store a cookie set by a cross-site fetch, but it does store one set by the page it navigated to.
+// The grant stays in the POST body (never the URL); Origin must be one of ALLOWED_ORIGINS, the
+// grant is single-use/60s like the fetch path, and return_to must be an HTTPS URL on an allowed
+// origin. The response is a 302 to return_to (Referrer-Policy: no-referrer) carrying only the
+// HttpOnly SSO cookie — the landing page then signs in through the existing /v1/sso/check handoff
+// or trySilentSSO; no token_id or decrypt_key ever appears in a URL.
+async function readUrlEncodedForm(request) {
+  const contentType = (request.headers.get("Content-Type") || "").toLowerCase();
+  if (!contentType.includes("application/x-www-form-urlencoded")) {
+    throw new ApiError(415, "form_required", "application/x-www-form-urlencoded is required.");
+  }
+  const text = await request.text();
+  if (text.length > 16_000) throw new ApiError(413, "request_too_large", "Request body is too large.");
+  const out = {};
+  for (const [key, value] of new URLSearchParams(text)) {
+    if (!(key in out)) out[key] = value;
+  }
+  return out;
+}
+
+async function handleSsoBootstrapForm(request, env) {
+  const origin = (request.headers.get("Origin") || "").toLowerCase().replace(/\/+$/, "");
+  if (!origin || !isOriginAllowed(env, origin)) {
+    throw new ApiError(403, "origin_not_allowed", "Origin is not allowed.");
+  }
+  const body = await readUrlEncodedForm(request);
+  const returnTo = parseSsoReturnTo(env, body.return_to);
+  const seriesId = typeof body.series_id === "string" ? body.series_id.trim() : "";
+  if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(seriesId)) {
+    throw new ApiError(400, "invalid_series_id", "A valid series_id is required.");
+  }
+  const series = await getSeries(env, seriesId);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const id = normalizeUserId(body.id);
+  const { sso, now } = await completeSeriesBootstrap(env, {
+    series, id, grant: body.grant, via: "series-grant-form",
+  });
+  const response = redirectResponse(returnTo.toString());
   response.headers.append("Set-Cookie", ssoCookieHeader(sso.rawValue, Math.floor((sso.expiresAt - now) / 1000)));
   return response;
 }
@@ -1827,6 +1882,7 @@ async function route(request, env, ctx) {
   if (method === "GET" && path === "/v1/sso/check") return handleSsoCheck(request, env, url);
   if (method === "POST" && path === "/v1/sso/exchange") return handleSsoExchange(request, env);
   if (method === "POST" && path === "/v1/sso/bootstrap") return handleSsoBootstrap(request, env);
+  if (method === "POST" && path === "/v1/sso/bootstrap-form") return handleSsoBootstrapForm(request, env);
   if (method === "GET" && path === "/v1/sso/session") return handleSsoSession(request, env);
   if (method === "POST" && path === "/v1/artichoke/migrate") return handleClientMigrate(request, env);
   if (method === "POST" && path === "/v1/account/info") return handleAccountInfo(request, env);
