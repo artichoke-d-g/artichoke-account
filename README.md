@@ -70,12 +70,14 @@ node --test tests/*.test.mjs   # Node 22.14+（node:sqlite / global fetch / Web 
 
 テストは実際の Worker コード（中央 `src/index.js`、ビルド済み `dist/worker.patched.mjs`、SDK）をインメモリで実行し、D1 は `node:sqlite` 互換シム、系列間通信は HMAC 署名を検証するモック系列サーバー（Node の global fetch を差し替え）で行います。
 
+`tests/register-compat.test.mjs` は上記のローカル専用ファイルを使わずに単独で実行できます（中央 Worker・D1 シム・HMAC 検証付きモック系列だけで動くので `node --test tests/register-compat.test.mjs`）。`/v1/auth/register` の 1–64 文字 ID と、外部認証系列（SK）での登録直後の挙動を検証します。
+
 ### カバレッジ（設計ドキュメント要件との対応）
 
 | 要件 | 実装 | テスト |
 |---|---|---|
 | ログイン 6 ステップ・pending 検証・他系列通知完了後にのみ応答 | `artichoke-worker/src/index.js` `handleLogin` | `artichoke-login.test.mjs` 「login 6 steps…」（series-b を 150ms 遅延させ応答時間と通知完了を確認。verify 呼び出し時点の DB 行が `pending`/暗号文なし） |
-| 新規登録 `POST /v1/auth/register`（系列の `/v1/artichoke/register` へ HMAC 中継 → 通常の 6 ステップログイン完了）・重複 ID 拒否・0F8 互換ハッシュ | `handleRegister` / 拡張 `handleRegister` | `artichoke-login.test.mjs`「register: …」2 件、`sentaro.test.mjs`「register extension…」（`v1$pbkdf2-sha256$12000$…` / `$8000$…`・`accounts` 行の既定値・0F8 ログイン互換） |
+| 新規登録 `POST /v1/auth/register`（系列の `/v1/artichoke/register` へ HMAC 中継 → 通常の 6 ステップログイン完了）・重複 ID 拒否・0F8 互換ハッシュ・ID は `normalizeUserId` と同じ 1–64 文字。系列が登録直後の password `verify` を `401 invalid_credentials` で拒否する外部認証系列（SK 等）では、登録は成功として `201 { ok:true, registered:true, id, series_id, login_completed:false }` を返す（トークン・復号キー・SSO Cookie なし。401 以外の失敗は従来どおりエラー） | `handleRegister` / `validateRegisterId` / 拡張 `handleRegister` | `artichoke-login.test.mjs`「register: …」2 件、`sentaro.test.mjs`「register extension…」（`v1$pbkdf2-sha256$12000$…` / `$8000$…`・`accounts` 行の既定値・0F8 ログイン互換）、`register-compat.test.mjs`（21〜64 文字 `sk_` ID・65 文字 `invalid_id`・SK 型の `login_completed:false`・Sentaro 型の従来挙動・401 以外の失敗） |
 | AES-256-GCM 暗号化トークン・復号キーはサーバー DB に存在しない | `mintAndSync` / `decryptTokenRecord` / `handleLogin` | 同上（DB ダンプ全体に `decrypt_key`・生トークンが含まれないこと、暗号文が復号キーで復号でき SHA-256 が `token_hash` と一致すること） |
 | ログイン方法はパスワードかパスキー（2 択。どちらもアカウントに設定可能） | `handleLogin` (`mode: password/passkey`。旧 `both` は後方互換のため API のみ受理し UI には出さない), `webauthn.js` | 「login modes: passkey registration/authentication and legacy 'both' (backend compatibility)」（登録・認証・リプレイ拒否・署名改ざん拒否・`both` で誤パスワード拒否） |
 | トークン寿命 3 日・24h 再発行・旧トークン即時無効 | `handleRenew`（`TOKEN_TTL_MS=72h`, `RENEW_AFTER_MS=24h`） | `artichoke-tokens.test.mjs` テスト1（23h は `renewal_not_due`、24h+1s で更新、旧トークンは即 `token_revoked`） |

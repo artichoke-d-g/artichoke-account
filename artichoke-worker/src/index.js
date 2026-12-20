@@ -673,12 +673,17 @@ async function handleLogin(request, env, opts = {}) {
 // ---------------------------------------------------------------------------
 // Registration: create the account on the owning series, then run the normal
 // 6-step login flow for it (same response shape as /v1/auth/login + registered).
+// When the series creates the account but rejects that immediate password
+// verification (external-identity series such as SK), the response is still
+// 201 with registered:true and login_completed:false (no token, no SSO cookie).
 // ---------------------------------------------------------------------------
 
 function validateRegisterId(value) {
   if (typeof value !== "string") throw new ApiError(400, "invalid_id", "ID is required.");
   const id = value.trim().toLowerCase();
-  if (id.length < 1 || id.length > 20) throw new ApiError(400, "invalid_id", "ID must be 1-20 characters.");
+  // Same 1-64 character rule as normalizeUserId (login / verify / data / revoke).
+  // Series shadow IDs such as SK's `sk_` + Firebase UID are wider than 20 characters.
+  if (id.length < 1 || id.length > 64) throw new ApiError(400, "invalid_id", "ID must be 1-64 characters.");
   if (!/^[a-z0-9._~!$&'()*+,;=:@%-]+$/.test(id)) throw new ApiError(400, "invalid_id", "ID contains unsupported characters.");
   return id;
 }
@@ -724,13 +729,29 @@ async function handleRegister(request, env) {
 
   // Step 2: complete the normal 6-step login flow for the new account
   // (pending token -> series verify -> other-series hash sync -> AES-256-GCM encrypted token -> token_id + decrypt_key).
+  // A series whose sign-in lives in an external identity provider (SK / Firebase) accepts the registration
+  // but cannot verify this password right away, so its verify answers 401 invalid_credentials (the internal
+  // login marks the pending token rejected and throws). The account exists on the series, so report the
+  // registration as successful without a session: 201 { registered:true, login_completed:false } with no
+  // token_id / decrypt_key and no SSO cookie. Callers then log in through the series' own method and get a
+  // token from there. Other failures (series unreachable, verification error) still fail as before, and a
+  // series that can verify passwords (Sentaro) never takes this branch.
   const loginRequest = new Request("https://artichoke.internal/v1/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ series_id: seriesId, id, password, mode: "password" }),
   });
-  const loginResponse = await handleLogin(loginRequest, env, { createSso: false, autoMigrate: false });
-  const issued = await loginResponse.json();
+  let issued;
+  try {
+    const loginResponse = await handleLogin(loginRequest, env, { createSso: false, autoMigrate: false });
+    issued = await loginResponse.json();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401 && error.code === "invalid_credentials") {
+      await audit(env, "register.login_pending", { user_id: id, detail: { series_id: seriesId, reason: "series_verification_failed" } });
+      return jsonResponse({ ok: true, registered: true, id, series_id: seriesId, login_completed: false }, 201);
+    }
+    throw error;
+  }
   // A brand-new account gets its central SSO session right away (same HttpOnly cookie as a login).
   const sso = await createSsoSession(env, { userId: issued.id, seriesId: issued.series_id, tokenId: issued.token_id, expiresAt: issued.expires_at });
   const response = jsonResponse({ ...issued, registered: true }, 201);
