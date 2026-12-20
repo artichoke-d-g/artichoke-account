@@ -1,0 +1,104 @@
+<window title="詳細・開発者向け" back="auto" transition="fullscreen">
+  <column id="devPage" spacing="24">
+
+    <column id="devHead" spacing="6">
+      <text id="devLead" size="14">この端末のセッション、同期状態、ストレージなどの詳しい情報を確認できます。通常の利用では必要ありません。</text>
+    </column>
+
+    <!-- ============================================================
+         セッション（token_id・同期状態・有効期限・復号キー）
+         ============================================================ -->
+    <card id="devSessionCard" spacing="10">
+      <row id="devSessionHead" spacing="10">
+        <icon name="lock" size="24"/>
+        <text id="devSessionTitle" size="18">セッション</text>
+      </row>
+      <text id="devSessionNote" size="13">この端末に保存されている認証状態です。復号キーはこの端末のブラウザにのみ保存されています。</text>
+      <grid id="devMetaGrid" columns="2" spacing="8">
+        <text id="devLbAccount" size="13">アカウント ID</text>
+        <text id="devAccount" bind="devAccount" size="13">—</text>
+        <text id="devLbSeries" size="13">系列</text>
+        <text id="devSeries" bind="devSeries" size="13">—</text>
+        <text id="devLbToken" size="13">token_id</text>
+        <text id="devToken" bind="devToken" size="13">—</text>
+        <text id="devLbSync" size="13">同期状態</text>
+        <text id="devSync" bind="devSync" size="13">—</text>
+        <text id="devLbExpires" size="13">有効期限</text>
+        <text id="devExpires" bind="devExpires" size="13">—</text>
+        <text id="devLbRenew" size="13">24h 更新予定</text>
+        <text id="devRenewAt" bind="devRenewAt" size="13">—</text>
+        <text id="devLbMode" size="13">ログイン方式</text>
+        <text id="devMode" bind="devMode" size="13">—</text>
+        <text id="devLbKey" size="13">端末専用復号キー</text>
+        <text id="devKey" bind="devKey" size="13">—</text>
+      </grid>
+      <row id="devSessionActions" spacing="10">
+        <button id="devRenew" variant="filled" size="m" icon="refresh" on-click="renewToken">トークンを更新</button>
+        <button id="devReissue" variant="outlined" size="m" on-click="reissueToken">トークンを再発行</button>
+      </row>
+      <text id="devSessionStatus" bind="devSessionStatus" size="13"></text>
+    </card>
+
+    <!-- ============================================================
+         パスキー（詳細）
+         ============================================================ -->
+    <card id="devPasskeyCard" spacing="10">
+      <row id="devPasskeyHead" spacing="10">
+        <icon name="key" size="24"/>
+        <text id="devPasskeyTitle" size="18">パスキー（詳細）</text>
+      </row>
+      <text id="devPasskeyNote" size="13">登録されているパスキーのアルゴリズム、登録日時、最終使用日時、ID を確認できます。</text>
+      <list id="devPasskeyList">
+        <list-item id="devPkPlaceholder" icon="key">パスキー</list-item>
+      </list>
+      <text id="devPasskeyStatus" bind="devPasskeyStatus" size="13"></text>
+    </card>
+
+    <!-- ============================================================
+         0F8 データの移行（手動・結果詳細）
+         ============================================================ -->
+    <card id="devMigrateCard" spacing="10">
+      <row id="devMigrateHead" spacing="10">
+        <icon name="history" size="24"/>
+        <text id="devMigrateTitle" size="18">0F8 データの移行</text>
+      </row>
+      <text id="devMigrateNote" size="13">既存の 0F8 アカウントに保存されているデータを復号して、新しいストレージへ複製します。元のデータは変更しません。</text>
+      <text id="devMigrateLabel" size="13">パスワード</text>
+      <input id="devMigratePassword" bind="devMigratePassword" placeholder="0F8 アカウントのパスワード"/>
+      <row id="devMigrateActions" spacing="10">
+        <button id="devMigrateRun" variant="filled" size="m" on-click="runMigrate">移行する</button>
+      </row>
+      <text id="devMigrateHint" size="12">パスワードは送信前に画面からクリアし、保存しません。</text>
+      <text id="devMigrateStatus" bind="devMigrateStatus" size="13"></text>
+      <text id="devMigrateResult" bind="devMigrateResult" size="13"></text>
+    </card>
+
+    <!-- ============================================================
+         新ストレージ artichoke_storage（PUT / GET / LIST）
+         ============================================================ -->
+    <card id="devStorageCard" spacing="10">
+      <row id="devStorageHead" spacing="10">
+        <icon name="data" size="24"/>
+        <text id="devStorageTitle" size="18">新ストレージ artichoke_storage</text>
+      </row>
+      <text id="devStorageNote" size="13">パスは平文、値は暗号化して保存されます。保存・取得・一覧をここから確認できます。</text>
+      <text id="devStoragePathLabel" size="13">パス</text>
+      <input id="devStoragePath" bind="devStoragePath" placeholder="例: notes/hello.txt"/>
+      <text id="devStoragePrefixLabel" size="13">一覧の prefix</text>
+      <input id="devStoragePrefix" bind="devStoragePrefix" placeholder="空 = すべて"/>
+      <text id="devStorageValueLabel" size="13">値</text>
+      <textarea id="devStorageValue" bind="devStorageValue" rows="4" placeholder="保存する値"></textarea>
+      <row id="devStorageActions" spacing="10">
+        <button id="devStoragePut" variant="filled" size="m" on-click="storagePut">保存</button>
+        <button id="devStorageGet" variant="outlined" size="m" on-click="storageGet">取得</button>
+        <button id="devStorageList" variant="outlined" size="m" on-click="storageList">一覧</button>
+      </row>
+      <text id="devStorageStatus" bind="devStorageStatus" size="13"></text>
+      <text id="devStorageItems" bind="devStorageItems" size="13"></text>
+    </card>
+
+    <row id="devBackRow" spacing="10">
+      <button id="devBackBtn" variant="text" size="s" icon="back" on-click="backToAccount">アカウント画面に戻る</button>
+    </row>
+  </column>
+</window>

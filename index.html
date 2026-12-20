@@ -8,24 +8,37 @@
   <link rel="canonical" href="https://artichoke-d-g.github.io/artichoke-account/">
   <meta name="theme-color" content="#f8f9fa">
   <link rel="icon" href="./logo.svg" type="image/svg+xml">
+
+  <!-- 読み込み中は画面中央にファビコンを表示し、mosaicboard の最初の画面が描けたら滑らかに消す。 -->
+  <script src="https://search3958.github.io/frameworks/favicon-splash.js"
+          data-root="#app-root"
+          data-bg="#f8f9fa"
+          data-accent="#00BBBB"
+          data-event="mosaicboard:ready"
+          data-timeout="12000"></script>
+
   <link rel="stylesheet" href="./page.css">
+
+  <!-- Artichoke 共通ヘッダー・フッター（v2）。固定ヘッダー（52px・背景ブラー）を生成し、
+       フッターは host.js がアプリのスクロール領域の末尾へ移してページの締めにする。 -->
+  <script>
+    // Artichoke 共通 headerv2.js は、メニュー項目の無い Artichoke 向け構成で初期化時に
+    // "[headerv2] menu triggers not found." を console.error へ出す（表示・動作には影響しない既知の診断）。
+    // 実際のエラーはそのまま通し、この 1 行だけを抑止する。
+    (function () {
+      var original = console.error;
+      console.error = function () {
+        var first = arguments[0];
+        if (typeof first === "string" && first.indexOf("[headerv2] menu triggers not found.") === 0) return;
+        return original.apply(console, arguments);
+      };
+    })();
+  </script>
+  <script src="https://artichoke-d-g.github.io/frameworks/headerv2.js"></script>
 </head>
 <body>
-  <header class="site-header">
-    <a class="brand" href="./" aria-label="Artichoke Account">
-      <img src="./logo.svg" alt="" width="24" height="24">
-      <span>Artichoke Account</span>
-    </a>
-  </header>
-
   <!-- 画面は mosaicboard v5（共有エンジン）が描き、host.js が Artichoke SDK とつなぐ。 -->
   <main id="app-root" aria-label="Artichoke Account"></main>
-
-  <footer class="site-footer">
-    <span class="footer-tagline">A wonderful ecosystem for you.</span>
-    <span class="footer-signature">We are Artichoke.</span>
-    <a class="footer-dev" href="./developer.html">詳細・開発者向け</a>
-  </footer>
 
   <script type="module" src="./host.js"></script>
 </body>

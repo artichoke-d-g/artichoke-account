@@ -12,6 +12,10 @@ class App {
   construct new() {
     _busy = false
     _logged = false
+    _view = "home"
+    _gateMessage = ""
+    _onDeveloper = false
+    _autoOpenDeveloper = false
 
     // 初期状態は未ログインの入口。ログイン済みの場合はホストが applySession で切り替える。
     UI.hide("shell")
@@ -65,6 +69,36 @@ class App {
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
   }
 
+  // host.js の encodeValue() が %0a / %09 / %0d / %25 にした文字を元へ戻す。
+  static pctDecode(s) {
+    if (s.indexOf("\%") == -1) return s
+    var parts = s.split("\%")
+    var out = parts[0]
+    var i = 1
+    while (i < parts.count) {
+      var p = parts[i]
+      if (p.count < 2) {
+        out = out + "\%" + p
+      } else {
+        var code = p[0..1]
+        var rest = p[2..-1]
+        if (code == "0a") {
+          out = out + "\n" + rest
+        } else if (code == "09") {
+          out = out + "\t" + rest
+        } else if (code == "0d") {
+          out = out + "\r" + rest
+        } else if (code == "25") {
+          out = out + "\%" + rest
+        } else {
+          out = out + "\%" + p
+        }
+      }
+      i = i + 1
+    }
+    return out
+  }
+
   static modeLabel(mode) {
     if (mode == "passkey") return "パスキー"
     if (mode == "both") return "パスワードとパスキー"
@@ -103,6 +137,7 @@ class App {
 
   enterSession(m) {
     _logged = true
+    _gateMessage = ""
     UI.set("greeting", "こんにちは、" + m["id"] + " さん")
     UI.set("avatarInitial", m["initial"])
     UI.set("loginMethodLabel", "ログイン方法: " + App.modeLabel(m["loginMode"]))
@@ -115,6 +150,7 @@ class App {
 
   showGate(message) {
     _logged = false
+    _gateMessage = message
     UI.hide("shell")
     UI.hide("mobileNav")
     UI.show("gate")
@@ -126,10 +162,24 @@ class App {
   sessionExpired(message) {
     UI.set("passkeyStatus", "")
     UI.set("securityStatus", "")
-    showGate(message)
+    if (_onDeveloper) {
+      // 詳細画面の上ではゲートの要素が無いので、まずメイン画面へ戻ってからゲートを出す。
+      _onDeveloper = false
+      _logged = false
+      _gateMessage = message
+      if (UI.canBack()) UI.back()
+      return
+    }
+    if (DOM.exists("gate")) {
+      showGate(message)
+    } else {
+      _logged = false
+      _gateMessage = message
+    }
   }
 
   showView(name) {
+    _view = name
     UI.set("mobileNav", name)
     UI.hide("viewHome")
     UI.hide("viewSecurity")
@@ -198,6 +248,10 @@ class App {
     UI.set("passkeyStatus", "")
     UI.set("securityStatus", "")
     enterSession(m)
+    if (_autoOpenDeveloper) {
+      _autoOpenDeveloper = false
+      openDeveloper()
+    }
   }
 
   // ------------------------------------------------------------------
@@ -323,5 +377,330 @@ class App {
 
   openPolicies() {
     Location.open("https://search3958.github.io/policies/", true)
+  }
+
+  // ------------------------------------------------------------------
+  // 詳細・開発者向け画面（developer.ui / fullscreen 遷移）
+  // ------------------------------------------------------------------
+
+  // 画面がマウントされたらホスト（host.js）が呼ぶ。ここで詳細データを読み込む。
+  onDeveloperOpened(unused) {
+    _onDeveloper = true
+    resetDeveloperStatus()
+    loadDeveloperData()
+  }
+
+  // メイン画面が（戻る・再マウントで）新しくマウントされたらホストが呼ぶ。
+  // 画面の表示/非表示はノードごとなので、ログイン状態に合わせて付け直す。
+  onMainScreenMounted(unused) {
+    if (_logged) {
+      UI.hide("gate")
+      UI.show("shell")
+      UI.show("mobileNav")
+      UI.hide("passkeyList")
+      showView(_view)
+    } else {
+      UI.hide("shell")
+      UI.hide("mobileNav")
+      UI.show("gate")
+      if (_gateMessage != "") UI.set("gateStatus", _gateMessage)
+    }
+  }
+
+  resetDeveloperStatus() {
+    UI.set("devSessionStatus", "")
+    UI.set("devPasskeyStatus", "")
+    UI.set("devMigrateStatus", "")
+    UI.set("devMigrateResult", "")
+    UI.set("devStorageStatus", "")
+    UI.set("devStorageItems", "")
+  }
+
+  loadDeveloperData() {
+    bridgeCall("devinfo", "", "onDevInfoResult", "onDevInfoError")
+    bridgeCall("devpasskeys", "", "onDevPasskeysResult", "onDevPasskeysError")
+  }
+
+  openDeveloper() {
+    if (!_logged) return
+    _onDeveloper = true
+    UI.navigate("developer")
+  }
+
+  armDeveloperHash(unused) {
+    _autoOpenDeveloper = true
+  }
+
+  backToAccount() {
+    _onDeveloper = false
+    if (UI.canBack()) UI.back()
+  }
+
+  applyDevInfo(lines) {
+    var m = App.kvOf(lines)
+    var id = m["id"]
+    if (id == null) id = "—"
+    var series = m["series"]
+    if (series == null) series = "—"
+    var tokenId = m["tokenId"]
+    if (tokenId == null) tokenId = "—"
+    var sync = m["sync"]
+    if (sync == null) sync = "—"
+    var expires = m["expires"]
+    if (expires == null) expires = "—"
+    var renew = m["renew"]
+    if (renew == null) renew = "—"
+    var mode = m["mode"]
+    if (mode == null) mode = "—"
+    var key = m["key"]
+    if (key == null) key = "—"
+    UI.set("devAccount", id)
+    UI.set("devSeries", series)
+    UI.set("devToken", tokenId)
+    UI.set("devSync", sync)
+    UI.set("devExpires", expires)
+    UI.set("devRenewAt", renew)
+    UI.set("devMode", mode)
+    UI.set("devKey", key)
+  }
+
+  onDevInfoError(message) {
+    if (_logged) UI.set("devSessionStatus", App.networkText())
+  }
+
+  onDevInfoResult(body) {
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var m = App.kvOf(lines)
+      if (m["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("devSessionStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["logged"] != "1") {
+      sessionExpired("ログインの有効期限が切れました。もう一度ログインしてください。")
+      return
+    }
+    applyDevInfo(lines)
+    if (m["message"] != null) UI.set("devSessionStatus", m["message"])
+  }
+
+  onDevPasskeysError(message) {
+    if (_logged) UI.set("devPasskeyStatus", App.networkText())
+  }
+
+  onDevPasskeysResult(body) {
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var m = App.kvOf(lines)
+      if (m["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("devPasskeyStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var xml = ""
+    var count = 0
+    var i = 1
+    while (i < lines.count) {
+      var parts = lines[i].split("\t")
+      if (parts.count >= 3 && parts[0] == "item") {
+        count = count + 1
+        xml = xml + "<list-item id=\"devPkRow" + count.toString + "\" icon=\"key\">" + App.escXml(parts[1]) + "<text size=\"12\">" + App.escXml(parts[2]) + "</text></list-item>"
+      }
+      i = i + 1
+    }
+    if (DOM.exists("devPasskeyList")) {
+      if (count == 0) {
+        DOM.setContent("devPasskeyList", "<list-item id=\"devPkEmptyRow\" icon=\"info\">登録されているパスキーはありません。</list-item>")
+      } else {
+        DOM.setContent("devPasskeyList", xml)
+      }
+    }
+    if (count > 0) {
+      UI.set("devPasskeyStatus", count.toString + " 件のパスキーが登録されています。")
+    } else {
+      UI.set("devPasskeyStatus", "")
+    }
+  }
+
+  renewToken() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("devSessionStatus", "更新しています…")
+    bridgeCall("devrenew", "", "onDevSessionActionResult", "onDevSessionActionError")
+  }
+
+  reissueToken() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("devSessionStatus", "再発行しています…")
+    bridgeCall("devreissue", "", "onDevSessionActionResult", "onDevSessionActionError")
+  }
+
+  onDevSessionActionError(message) {
+    _busy = false
+    if (_logged) UI.set("devSessionStatus", App.networkText())
+  }
+
+  onDevSessionActionResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("devSessionStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["logged"] != "1") {
+      sessionExpired("ログインの有効期限が切れました。もう一度ログインしてください。")
+      return
+    }
+    applyDevInfo(lines)
+    if (m["message"] != null) UI.set("devSessionStatus", m["message"])
+  }
+
+  runMigrate() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("devMigrateStatus", "移行しています…")
+    UI.set("devMigrateResult", "")
+    // パスワードはホストが読み取った直後に画面と状態から消す（保存しない）。
+    bridgeCall("devmigrate", "", "onDevMigrateResult", "onDevMigrateError")
+    UI.set("devMigratePassword", "")
+  }
+
+  onDevMigrateError(message) {
+    _busy = false
+    if (_logged) UI.set("devMigrateStatus", App.networkText())
+  }
+
+  onDevMigrateResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("devMigrateStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["message"] != null) UI.set("devMigrateStatus", m["message"])
+    var detail = ""
+    var i = 1
+    while (i < lines.count) {
+      var parts = lines[i].split("\t")
+      if (parts.count >= 2 && parts[0] == "detail") {
+        if (detail != "") detail = detail + "\n"
+        detail = detail + parts[1]
+      }
+      i = i + 1
+    }
+    UI.set("devMigrateResult", detail)
+  }
+
+  storagePut() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("devStorageStatus", "保存しています…")
+    bridgeCall("devstorageput", "", "onDevStorageActionResult", "onDevStorageError")
+  }
+
+  storageGet() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("devStorageStatus", "取得しています…")
+    bridgeCall("devstorageget", "", "onDevStorageGetResult", "onDevStorageError")
+  }
+
+  storageList() {
+    if (_busy || !_logged) return
+    _busy = true
+    UI.set("devStorageStatus", "一覧を取得しています…")
+    UI.set("devStorageItems", "")
+    bridgeCall("devstoragelist", "", "onDevStorageListResult", "onDevStorageError")
+  }
+
+  onDevStorageError(message) {
+    _busy = false
+    if (_logged) UI.set("devStorageStatus", App.networkText())
+  }
+
+  onDevStorageActionResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("devStorageStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["message"] != null) UI.set("devStorageStatus", m["message"])
+  }
+
+  onDevStorageGetResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("devStorageStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["message"] != null) UI.set("devStorageStatus", m["message"])
+    var i = 1
+    while (i < lines.count) {
+      var parts = lines[i].split("\t")
+      if (parts.count >= 2 && parts[0] == "value") {
+        UI.set("devStorageValue", App.pctDecode(parts[1]))
+      }
+      i = i + 1
+    }
+  }
+
+  onDevStorageListResult(body) {
+    _busy = false
+    var lines = App.linesOf(body)
+    if (lines.count == 0 || lines[0] != "ok") {
+      var bad = App.kvOf(lines)
+      if (bad["auth"] == "1") {
+        sessionExpired(App.failMessage(lines))
+      } else {
+        UI.set("devStorageStatus", App.failMessage(lines))
+      }
+      return
+    }
+    var m = App.kvOf(lines)
+    if (m["message"] != null) UI.set("devStorageStatus", m["message"])
+    var text = ""
+    var i = 1
+    while (i < lines.count) {
+      var parts = lines[i].split("\t")
+      if (parts.count >= 3 && parts[0] == "item") {
+        if (text != "") text = text + "\n"
+        text = text + "・" + parts[1] + "  （" + parts[2] + "）"
+      }
+      i = i + 1
+    }
+    UI.set("devStorageItems", text)
   }
 }

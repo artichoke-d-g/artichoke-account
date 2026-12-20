@@ -687,19 +687,18 @@ test("login page script: auto SSO via /v1/sso/issue, ?force=1 shows the form, re
   assert.equal(sdkJs, text, "artichoke-sdk/login.js must match the Worker-hosted /login.js");
 });
 
-test("general dashboard: manual 0F8 password input removed, replaced with guidance + Sentaro migrate page link", async () => {
+test("general dashboard: no manual 0F8 password input; the integrated developer screen owns migration details", async () => {
   const ui = await readFile(resolve(ROOT, "app/main.ui"), "utf8");
+  const devUi = await readFile(resolve(ROOT, "app/developer.ui"), "utf8");
   const wren = await readFile(resolve(ROOT, "app/logic.wren"), "utf8");
   const host = await readFile(resolve(ROOT, "host.js"), "utf8");
-  const dev = await readFile(resolve(ROOT, "developer.js"), "utf8");
+  const manifest = JSON.parse(await readFile(resolve(ROOT, "app/manifest.json"), "utf8"));
 
   // No manual password entry / migrate button / status on the general screen.
   for (const gone of ["migratePassword", "migratePasswordTitle", "migrateBtn", "migrateHint", "migrateStatus"]) {
     assert.ok(!ui.includes(gone), `main.ui must no longer contain ${gone}`);
-    assert.ok(!wren.includes(gone), `logic.wren must no longer reference ${gone}`);
   }
   assert.ok(!/on-click="migrate"/.test(ui));
-  assert.ok(!host.includes("opMigrate") && !host.includes('path: "/v1/migrate"'), "host.js must not run the password migration any more");
 
   // Gentle guidance + the link button to the Sentaro handover page.
   assert.match(ui, /id="migrateCardTitle"[^>]*>0F8 データの引き継ぎ</);
@@ -707,9 +706,27 @@ test("general dashboard: manual 0F8 password input removed, replaced with guidan
   assert.ok(ui.includes("自動で引き継がれます"));
   assert.match(ui, /<button id="migrateOpen"[^>]*on-click="openMigratePage"[^>]*>Sentaro の引き継ぎページを開く<\/button>/);
   assert.match(wren, /openMigratePage\(\) \{\s*\n\s*Location\.open\("https:\/\/search3958\.github\.io\/accounts\/migrate\.html", true\)/);
+
+  // The detailed developer view is a mosaicboard screen inside the same app (fullscreen transition),
+  // opened from the Data & privacy tab; the manual migration form lives only there.
+  assert.deepEqual(manifest.screens, { developer: "developer.ui" });
+  assert.equal(manifest.transition, "fullscreen");
+  assert.match(ui, /id="openDeveloper"[^>]*transition="fullscreen"[^>]*on-click="openDeveloper"/);
+  assert.match(wren, /openDeveloper\(\) \{[\s\S]*?UI\.navigate\("developer"\)/);
+  assert.match(devUi, /<window title="詳細・開発者向け" back="auto" transition="fullscreen">/);
+  assert.match(devUi, /id="devMigratePassword"[^>]*bind="devMigratePassword"/);
+  assert.match(devUi, /id="devStoragePath"[^>]*bind="devStoragePath"/);
+  assert.match(devUi, /id="devKey"[^>]*bind="devKey"/);
+  assert.ok(!ui.includes("devMigratePassword"), "main.ui must not embed the developer migration form");
+  assert.ok(!ui.includes("footer-dev") && !ui.includes("developer.html"), "main.ui must not link to the old developer page");
+
+  // host.js: the password migration is served only by the developer bridge op.
+  assert.match(host, /async function opDevMigrate\(\)[\s\S]*?stateValue\("devMigratePassword"\)[\s\S]*?path: "\/v1\/migrate"/);
+  assert.ok(!host.includes("opMigrate"), "the general dashboard bridge must not expose the password migration");
   assert.ok(!wren.includes("onMigrateResult"));
 
-  // Silent SSO is wired into the general dashboard host and the developer page.
+  // Silent SSO is wired into the general dashboard host (and the legacy developer.js page).
+  const dev = await readFile(resolve(ROOT, "developer.js"), "utf8");
   assert.match(host, /client\.trySilentSSO\(\)/);
   assert.match(dev, /client\.trySilentSSO\(\)/);
 });

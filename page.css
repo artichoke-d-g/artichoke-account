@@ -1,9 +1,11 @@
-/* Artichoke Account — アカウント管理画面（一般向け）のページ側スタイル。
+/* Artichoke Account — アカウント管理画面（一般向け・詳細・開発者向け）のページ側スタイル。
  *
- * 画面の部品は mosaicboard v5 が描く（.mb-*）。ここでは次だけを担う:
- *   - サイトのヘッダーとフッター（Artichoke ロゴ / 説明 / 開発者向けリンク）
- *   - Artichoke のブランド色 #00BBBB・#141C24 と Google アカウント風の明るい背景 (#f8f9fa / #fff)
+ * 画面の部品は mosaicboard v5 が描く（.mb-*）。ここでは次を担う:
+ *   - サイトの共通ヘッダー（Artichoke 共通 v2・52px 固定）の下に mosaicboard を収める
+ *   - 共通フッター（headerv2.js が生成し、host.js がウィンドウ内容の末尾へ移す）の収まり
+ *   - Artichoke のブランド色 #00BBBB（上の文字・アイコンは白 #fff）と明るい背景 (#f8f9fa / #fff)
  *   - 左サイドバー＋右コンテンツの2カラム、スマートフォンでの下部ナビ切り替え
+ *   - 「詳細・開発者向け」画面のメタ情報グリッド・結果表示
  */
 
 @font-face {
@@ -30,8 +32,6 @@
 html, body { margin: 0; height: 100%; }
 html { -webkit-text-size-adjust: 100%; }
 body {
-  display: flex;
-  flex-direction: column;
   background: var(--ah-page);
   color: var(--ah-ink);
   font-family: "Google Sans Flex", "Google Sans", Roboto, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
@@ -40,83 +40,59 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
+/* mosaicboard の style.css が body のフォントを上書きするので、Artichoke のフォントを保つ。 */
+html body {
+  font-family: "Google Sans Flex", "Google Sans", Roboto, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
 
 /* mosaicboard が最初の画面を描き終えるまでは隠しておく（ログイン済みの人に入口が一瞬見えないように）。 */
 html:not([data-mb-ready]) #app-root { visibility: hidden; }
 
-/* ---------- 上部ヘッダー（Artichoke ロゴ + Artichoke Account） ---------- */
-
-.site-header {
-  flex: 0 0 auto;
-  height: 56px;
-  display: flex;
-  align-items: center;
-  background: var(--ah-surface);
-  border-bottom: 1px solid var(--ah-line);
-  position: relative;
-  z-index: 10;
-}
-.site-header .brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  height: 56px;
-  padding: 0 20px;
-  color: var(--ah-ink);
-  text-decoration: none;
-  font-size: 16px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-}
-.site-header .brand img { width: 24px; height: 24px; flex: 0 0 auto; }
-.site-header .brand:focus-visible { outline: 2px solid var(--ah-brand); outline-offset: -4px; border-radius: 8px; }
-
-/* ---------- mosaicboard の領域 ---------- */
+/* ---------- mosaicboard の領域（Artichoke 共通ヘッダー v2 の 52px の下） ---------- */
 
 #app-root {
-  flex: 1 1 auto;
-  min-height: 0;
-  position: relative;
+  position: fixed;
+  top: 52px;
+  right: 0;
+  bottom: 0;
+  left: 0;
   background: var(--ah-page);
 }
 /* mosaicboard のウィンドウを #app-root いっぱいに広げる（描画はウインドウ内でスクロール）。 */
 #app-root > .mb-window { width: 100%; height: 100%; }
 
-/* ---------- 下部フッター（控えめに。詳細・開発者向けリンクは 1 つだけ） ---------- */
+/* ---------- Artichoke 共通ヘッダー v2（headerv2.js が生成） ---------- */
 
-.site-footer {
+/* headerv2.js は末尾の編集テーマ用ランタイムが header の背景を Canvas（不透明な白）で
+   上書きする。Artichoke の共通ヘッダーは半透明白＋背景ブラーなので、それを優先して戻す。 */
+body > header {
+  background: rgba(255, 255, 255, 0.733) !important;
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
+body > header > a { color: #000; }
+
+/* ---------- Artichoke 共通フッター（headerv2.js が生成） ---------- */
+
+/* host.js が .mb-window-content の末尾へ移す。短い画面でも下に寄るよう flex の伸びに任せる。 */
+#app-root .mb-window-content > footer {
   flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 2px 14px;
-  padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
-  background: var(--ah-page);
-  border-top: 1px solid var(--ah-line);
-  color: var(--ah-muted);
-  font-size: 11.5px;
-  line-height: 1.5;
+  width: 100%;
+  box-sizing: border-box;
 }
-.site-footer .footer-signature { font-weight: 600; color: #3c4043; }
-.site-footer .footer-dev {
-  color: var(--ah-muted);
-  text-decoration: none;
-  padding: 2px 2px;
-  border-radius: 4px;
-}
-.site-footer .footer-dev:hover { color: var(--ah-ink); text-decoration: underline; }
-.site-footer .footer-dev:focus-visible { outline: 2px solid var(--ah-brand); outline-offset: 1px; }
+#app-root .mb-window-content > footer img { margin-inline: auto; }
 
 /* ==========================================================================
    mosaicboard のトーン（Artichoke #00BBBB / #141C24・明るい背景）
+   #00BBBB の上の文字・アイコンはすべて白 (#fff)。
    ========================================================================== */
 
 #app-root .mb-window {
   --mb-primary: #00BBBB;
-  --mb-on-primary: #04262A;
+  --mb-on-primary: #ffffff;
   --mb-primary-hover: #00ACAC;
   --mb-primary-active: #009C9C;
+  --mb-primary-tint: #80DDDD;
   --mb-primary-container: #D6F6F6;
   --mb-on-primary-container: #04595A;
   --mb-secondary-container: #E6F8F8;
@@ -143,6 +119,12 @@ html:not([data-mb-ready]) #app-root { visibility: hidden; }
   padding: 28px 24px 44px;
   flex: 1 1 auto;
 }
+
+/* プライマリ（#00BBBB）の上の文字・アイコンは白に統一 */
+#app-root .mb-button-filled,
+#app-root .mb-button-filled .mb-symbol,
+#app-root .mb-fab-open .mb-fab,
+#app-root .mb-button.mb-selected { color: #fff; }
 
 /* 補助ボタンの文字は背景に対して読める濃いめのブランド色にする */
 #app-root .mb-button-text,
@@ -232,9 +214,9 @@ html:not([data-mb-ready]) #app-root { visibility: hidden; }
   justify-content: center;
   border-radius: 50%;
   background: var(--ah-brand);
-  color: var(--ah-brand-ink);
+  color: #fff;
 }
-#app-root [data-mb-id="avatar"] .mb-text { font-weight: 700; line-height: 1; }
+#app-root [data-mb-id="avatar"] .mb-text { font-weight: 700; line-height: 1; color: #fff; }
 #app-root [data-mb-id="helloText"] { gap: 2px; min-width: 0; }
 #app-root [data-mb-id="greeting"] { font-weight: 500; letter-spacing: -0.015em; line-height: 1.3; overflow-wrap: anywhere; }
 #app-root [data-mb-id="helloSub"] { color: var(--mb-on-surface-variant); }
@@ -302,6 +284,143 @@ html:not([data-mb-ready]) #app-root { visibility: hidden; }
 #app-root [data-mb-id="migrateStatus"],
 #app-root [data-mb-id="securityStatus"] { color: #0B5D60; line-height: 1.6; min-height: 1.4em; }
 
+/* ---------- 詳細・開発者向け画面（developer.ui） ---------- */
+
+#app-root .mb-window-bar {
+  width: 100%;
+  max-width: 1120px;
+  min-height: 60px;
+  padding: 14px 24px 0;
+  background: var(--ah-page);
+  gap: 8px;
+}
+#app-root .mb-window-title { font-size: 22px; font-weight: 500; letter-spacing: -0.015em; }
+#app-root .mb-window-back { color: #202124; }
+#app-root .mb-window-back:hover { background: #E9EEF0; }
+#app-root .mb-window-back:focus-visible { outline: 2px solid var(--ah-brand); outline-offset: -2px; }
+
+#app-root .mb-window-content > .mb-column[data-mb-id="devPage"] { padding-top: 8px; gap: 24px; }
+
+#app-root [data-mb-id="devHead"] { gap: 6px; padding-left: 2px; }
+#app-root [data-mb-id="devTitle"] { font-weight: 500; letter-spacing: -0.02em; line-height: 1.25; }
+#app-root [data-mb-id="devLead"] { color: var(--mb-on-surface-variant); }
+
+#app-root [data-mb-id="devSessionCard"],
+#app-root [data-mb-id="devPasskeyCard"],
+#app-root [data-mb-id="devMigrateCard"],
+#app-root [data-mb-id="devStorageCard"] { gap: 10px; padding: 22px; }
+
+#app-root [data-mb-id="devSessionHead"],
+#app-root [data-mb-id="devPasskeyHead"],
+#app-root [data-mb-id="devMigrateHead"],
+#app-root [data-mb-id="devStorageHead"] { gap: 10px; flex-wrap: nowrap; }
+#app-root [data-mb-id="devSessionHead"] .mb-symbol-standalone,
+#app-root [data-mb-id="devPasskeyHead"] .mb-symbol-standalone,
+#app-root [data-mb-id="devMigrateHead"] .mb-symbol-standalone,
+#app-root [data-mb-id="devStorageHead"] .mb-symbol-standalone { color: var(--ah-brand-deep); }
+#app-root [data-mb-id="devSessionTitle"],
+#app-root [data-mb-id="devPasskeyTitle"],
+#app-root [data-mb-id="devMigrateTitle"],
+#app-root [data-mb-id="devStorageTitle"] { font-weight: 500; letter-spacing: -0.005em; }
+
+#app-root [data-mb-id="devSessionNote"],
+#app-root [data-mb-id="devPasskeyNote"],
+#app-root [data-mb-id="devMigrateNote"],
+#app-root [data-mb-id="devStorageNote"] { color: var(--mb-on-surface-variant); line-height: 1.7; }
+
+/* メタ情報（ラベル + 値の 2 列） */
+#app-root [data-mb-id="devMetaGrid"] {
+  grid-template-columns: 156px minmax(0, 1fr) !important;
+  gap: 10px 14px;
+  align-items: baseline;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #F7F9FA;
+}
+#app-root [data-mb-id^="devLb"] { color: var(--mb-on-surface-variant); font-size: 12.5px !important; }
+#app-root [data-mb-id="devAccount"],
+#app-root [data-mb-id="devSeries"],
+#app-root [data-mb-id="devSync"],
+#app-root [data-mb-id="devExpires"],
+#app-root [data-mb-id="devRenewAt"],
+#app-root [data-mb-id="devMode"] { color: #202124; overflow-wrap: anywhere; }
+#app-root [data-mb-id="devToken"],
+#app-root [data-mb-id="devKey"] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px !important;
+  word-break: break-all;
+  color: #202124;
+}
+
+#app-root [data-mb-id="devSessionActions"],
+#app-root [data-mb-id="devMigrateActions"],
+#app-root [data-mb-id="devStorageActions"] { gap: 10px; }
+
+#app-root [data-mb-id="devSessionCard"] .mb-input,
+#app-root [data-mb-id="devMigrateCard"] .mb-input,
+#app-root [data-mb-id="devStorageCard"] .mb-input,
+#app-root [data-mb-id="devStorageCard"] .mb-textarea { background: #F1F4F5; }
+#app-root [data-mb-id="devSessionCard"] .mb-input:focus,
+#app-root [data-mb-id="devMigrateCard"] .mb-input:focus,
+#app-root [data-mb-id="devStorageCard"] .mb-input:focus,
+#app-root [data-mb-id="devStorageCard"] .mb-textarea:focus { background: #ECF1F2; }
+
+#app-root [data-mb-id="devMigratePassword"] { -webkit-text-security: disc; }
+#app-root [data-mb-id="devMigrateLabel"],
+#app-root [data-mb-id="devStoragePathLabel"],
+#app-root [data-mb-id="devStoragePrefixLabel"],
+#app-root [data-mb-id="devStorageValueLabel"] { color: #3c4043; font-weight: 500; }
+
+#app-root [data-mb-id="devStorageValue"] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px !important;
+  min-height: 96px;
+  line-height: 1.55;
+}
+#app-root [data-mb-id="devStoragePath"],
+#app-root [data-mb-id="devStoragePrefix"] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px !important;
+}
+
+#app-root [data-mb-id="devSessionStatus"],
+#app-root [data-mb-id="devPasskeyStatus"],
+#app-root [data-mb-id="devMigrateStatus"],
+#app-root [data-mb-id="devStorageStatus"] { color: #0B5D60; line-height: 1.6; min-height: 1.4em; }
+#app-root [data-mb-id="devMigrateHint"] { color: #6b7075; line-height: 1.6; }
+
+#app-root [data-mb-id="devMigrateResult"],
+#app-root [data-mb-id="devStorageItems"] {
+  background: #F7F9FA;
+  border-radius: 12px;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  color: #202124;
+  font-size: 12.5px !important;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+#app-root [data-mb-id="devStorageItems"] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+#app-root [data-mb-id="devMigrateResult"]:empty,
+#app-root [data-mb-id="devStorageItems"]:empty { display: none; }
+
+#app-root [data-mb-id="devPasskeyList"] {
+  background: #F7F9FA;
+  box-shadow: none;
+  filter: none;
+  border-radius: 14px;
+}
+#app-root [data-mb-id="devPasskeyList"] .mb-list-item { background: transparent; min-height: 52px; padding: 10px 16px; }
+#app-root [data-mb-id="devPasskeyList"] .mb-list-item + .mb-list-item { border-top-color: #E2E7EA; }
+#app-root [data-mb-id="devPasskeyList"] .mb-list-item-icon { color: var(--ah-brand-deep); }
+#app-root [data-mb-id="devPasskeyList"] .mb-list-item-label { font-size: 14px; font-weight: 500; }
+#app-root [data-mb-id="devPasskeyList"] .mb-list-item-trailing { font-size: 11.5px; color: var(--mb-on-surface-variant); line-height: 1.5; overflow-wrap: anywhere; text-align: right; }
+
+#app-root [data-mb-id="devBackRow"] { padding-top: 2px; }
+#app-root [data-mb-id="devBackRow"] .mb-button { margin-left: -16px; }
+
 /* ---------- 下部ナビ（デスクトップでは出さない） ---------- */
 
 #app-root .mb-window-nav { display: none; }
@@ -314,12 +433,21 @@ html:not([data-mb-ready]) #app-root { visibility: hidden; }
 
 @media (max-width: 760px) {
   #app-root .mb-window-content > .mb-column { padding: 20px 16px 32px; }
+  #app-root .mb-window-bar { padding: 12px 16px 0; min-height: 56px; }
+  #app-root .mb-window-content > .mb-column[data-mb-id="devPage"] { padding-top: 6px; }
   #app-root [data-mb-id="gate"] { padding: 40px 0 32px; }
   #app-root [data-mb-id="shell"] { display: block; }
   #app-root [data-mb-id="sideNav"] { display: none; }
   #app-root [data-mb-id="homeCards"] { grid-template-columns: minmax(0, 1fr) !important; }
   #app-root [data-mb-id="viewSecurity"] .mb-card,
-  #app-root [data-mb-id="viewPrivacy"] .mb-card { padding: 18px; }
+  #app-root [data-mb-id="viewPrivacy"] .mb-card,
+  #app-root [data-mb-id="devSessionCard"],
+  #app-root [data-mb-id="devPasskeyCard"],
+  #app-root [data-mb-id="devMigrateCard"],
+  #app-root [data-mb-id="devStorageCard"] { padding: 18px; }
+  #app-root [data-mb-id="devMetaGrid"] { grid-template-columns: minmax(0, 1fr) !important; gap: 2px; }
+  #app-root [data-mb-id^="devLb"] { margin-top: 8px; }
+  #app-root [data-mb-id="devLbAccount"] { margin-top: 0; }
 
   #app-root .mb-window-nav {
     display: block;
@@ -328,6 +456,7 @@ html:not([data-mb-ready]) #app-root { visibility: hidden; }
     padding: 6px 10px max(6px, env(safe-area-inset-bottom));
   }
   #app-root .mb-window-nav:has(> .mb-bottom-nav[hidden]) { display: none; }
+  #app-root .mb-window-nav:empty { display: none; }
 }
 
 @media (max-width: 400px) {
@@ -335,7 +464,7 @@ html:not([data-mb-ready]) #app-root { visibility: hidden; }
   #app-root [data-mb-id="greeting"] { font-size: 23px !important; }
   #app-root [data-mb-id="secTitle"],
   #app-root [data-mb-id="privacyTitle"] { font-size: 25px !important; }
-  .site-header .brand { padding: 0 16px; }
+  #app-root [data-mb-id="devTitle"] { font-size: 25px !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

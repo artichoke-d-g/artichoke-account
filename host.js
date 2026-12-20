@@ -6,7 +6,12 @@
 // 実際の認証・パスキー・データの引き継ぎ・ログアウトを行う。
 //
 // この画面（一般向け）には token_id や復号キー、同期状態、エラーコードなどの内部情報を
-// 渡さない・表示しない。詳しい情報は ./developer.html にある。
+// 渡さない・表示しない。詳しい情報は同じアプリの「詳細・開発者向け」画面
+// （app/developer.ui・fullscreen 遷移）にだけ渡す。
+//
+// ヘッダーは Artichoke 共通ヘッダー（v2: https://artichoke-d-g.github.io/frameworks/headerv2.js）が
+// 生成し、そのフッターをこのファイルがアプリのスクロール領域の末尾へ移す。
+// 読み込み中のファビコンスプラッシュは index.html の favicon-splash.js が担当する。
 
 import { ArtichokeClient } from "./artichoke-sdk/artichoke-client.js";
 
@@ -94,6 +99,61 @@ function formatDate(ms) {
   }
 }
 
+function formatDateTime(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value <= 0) return "—";
+  try {
+    return new Intl.DateTimeFormat("ja-JP", {
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    }).format(new Date(value));
+  } catch {
+    return new Date(value).toLocaleString();
+  }
+}
+
+function formatRemaining(ms) {
+  const diff = Number(ms) - Date.now();
+  if (!Number.isFinite(diff)) return "";
+  if (diff <= 0) return "期限切れ";
+  const totalMinutes = Math.floor(diff / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return `${days}日 ${hours}時間`;
+  if (hours > 0) return `${hours}時間 ${minutes}分`;
+  return `${Math.max(1, minutes)}分`;
+}
+
+function maskKey(key) {
+  if (typeof key !== "string" || !key) return "—";
+  return `${key.slice(0, 4)}…${"•".repeat(8)}（端末にのみ保存）`;
+}
+
+function loginModeLabel(mode) {
+  if (mode === "password") return "パスワード";
+  if (mode === "passkey") return "パスキー";
+  if (mode === "both") return "パスワード + パスキー";
+  return "—";
+}
+
+// 改行・タブ・% だけをエスケープして 1 行で運ぶ（Wren 側 App.pctDecode が戻す）。
+// 日本語などはそのまま通す（clean() はタブ・改行・前後空白だけを扱う）。
+function encodeValue(value) {
+  return String(value ?? "")
+    .replace(/%/g, "%25")
+    .replace(/\r/g, "%0d")
+    .replace(/\n/g, "%0a")
+    .replace(/\t/g, "%09");
+}
+// 前後の空白も保つ値用の行（encodeValue 後はタブ・改行を含まない）。
+const rawLine = (key, value) => `${key}\t${value}`;
+
+function errorText(err, fallback = GENERIC) {
+  if (err && typeof err.message === "string" && err.message.trim()) return err.message.trim();
+  if (err && typeof err.code === "string" && err.code) return err.code;
+  return fallback;
+}
+
 /** Current value of a mosaicboard state key (typed into an input and synced by the runtime). */
 function stateValue(key) {
   try {
@@ -179,6 +239,169 @@ async function opLogout() {
   }
 }
 
+// ---------- 詳細・開発者向け（developer）ブリッジ ----------
+
+// 詳しい情報の行。Wren 側は key<TAB>value を読む。
+function devSessionLines(extra = []) {
+  const creds = client.loadCredentials();
+  if (!creds) return okLines([line("logged", "0"), ...extra]);
+  const failed = Array.isArray(creds.failed_series) ? creds.failed_series : [];
+  const sync = creds.degraded
+    ? `一部の系列と未同期（${failed.join(", ") || "不明"}）`
+    : "同期済み（全系列）";
+  return okLines([
+    line("logged", "1"),
+    line("id", creds.id || "—"),
+    line("series", creds.series_id || "—"),
+    line("tokenId", creds.token_id || "—"),
+    line("sync", sync),
+    line("expires", `${formatDateTime(creds.expires_at)}（残り ${formatRemaining(creds.expires_at)}）`),
+    line("renew", `${formatDateTime(creds.renew_after)}（次のデータ要求時に自動更新）`),
+    line("mode", loginModeLabel(creds.login_mode)),
+    line("key", maskKey(creds.decrypt_key)),
+    ...extra,
+  ]);
+}
+
+async function opDevInfo() {
+  if (!client.isLoggedIn()) return authFailure();
+  return devSessionLines();
+}
+
+async function opDevPasskeys() {
+  if (!client.isLoggedIn()) return authFailure();
+  try {
+    const list = await client.listPasskeys();
+    const lines = [line("count", list.length)];
+    for (const pk of list) {
+      const label = typeof pk.label === "string" && pk.label.trim() ? pk.label.trim() : "（ラベルなし）";
+      const alg = pk.algorithm === -7 ? "ES256" : pk.algorithm === -257 ? "RS256" : `alg ${pk.algorithm}`;
+      const parts = [alg, `登録 ${formatDateTime(pk.created_at)}`];
+      if (pk.last_used_at) parts.push(`最終使用 ${formatDateTime(pk.last_used_at)}`);
+      parts.push(`ID ${String(pk.credential_id || "").slice(0, 10)}…`);
+      lines.push(`item\t${clean(label)}\t${clean(parts.join(" · "))}`);
+    }
+    return okLines(lines);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    return failLines(GENERIC);
+  }
+}
+
+async function opDevRenew() {
+  if (!client.isLoggedIn()) return authFailure();
+  try {
+    await client.renew();
+    return devSessionLines([line("message", "トークンを更新しました。")]);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    if (err && (err.code === "renewal_not_due" || err.status === 409)) {
+      return failLines("更新は発行から 24 時間後に可能です。まだ更新時期ではありません。");
+    }
+    return failLines(errorText(err));
+  }
+}
+
+async function opDevReissue() {
+  if (!client.isLoggedIn()) return authFailure();
+  try {
+    await client.reissue();
+    return devSessionLines([line("message", "トークンを再発行しました。")]);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    return failLines(errorText(err));
+  }
+}
+
+async function opDevMigrate() {
+  if (!client.isLoggedIn()) return authFailure();
+  // 入力値は Wren が UI.set で空にする前（この関数の同期的な先頭）で読む。
+  const password = stateValue("devMigratePassword");
+  if (!password) return failLines("パスワードを入力してください。");
+  try {
+    const res = await client.request({ method: "POST", path: "/v1/migrate", body: { password } });
+    const data = res && res.response && res.response.data;
+    if (!data || data.ok !== true) {
+      return failLines((data && data.error && data.error.message) || "移行に失敗しました。");
+    }
+    const copied = (data.new_storage && data.new_storage.copied_paths) || [];
+    const skipped = data.skipped_legacy_keys || [];
+    const failed = data.failed_keys || [];
+    const lines = [
+      line("message", `移行しました（${data.domains_count} 件のドメインを複製）。`),
+      line("detail", `ドメイン数: ${data.domains_count}`),
+      line("detail", `新ストレージへ複製: ${copied.length} 件`),
+      ...copied.map((p) => line("detail", `・${p}`)),
+      line("detail", `旧形式のためスキップ: ${skipped.length} 件`),
+      ...skipped.map((k) => line("detail", `・${typeof k === "string" ? k : JSON.stringify(k)}`)),
+      line("detail", `失敗: ${failed.length} 件`),
+      ...failed.map((f) => line("detail", `・${(f && f.key) || JSON.stringify(f)}`)),
+    ];
+    return okLines(lines);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    if (err && err.code === "invalid_credentials") return failLines("パスワードが正しくありません。");
+    return failLines(errorText(err));
+  }
+}
+
+async function opDevStoragePut() {
+  if (!client.isLoggedIn()) return authFailure();
+  const path = stateValue("devStoragePath").trim();
+  if (!path) return failLines("パスを入力してください。");
+  const value = stateValue("devStorageValue");
+  try {
+    const res = await client.request({ method: "PUT", path: "/v1/storage/put", body: { path, value } });
+    const data = res && res.response && res.response.data;
+    if (!data || data.ok === false) {
+      return failLines((data && data.error && data.error.message) || "保存できませんでした。");
+    }
+    return okLines([line("message", `保存しました: ${path}`)]);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    return failLines(errorText(err));
+  }
+}
+
+async function opDevStorageGet() {
+  if (!client.isLoggedIn()) return authFailure();
+  const path = stateValue("devStoragePath").trim();
+  if (!path) return failLines("パスを入力してください。");
+  try {
+    const res = await client.request({ method: "GET", path: "/v1/storage/get", body: { path } });
+    const data = res && res.response && res.response.data;
+    if (!data || data.ok === false) {
+      return failLines((data && data.error && data.error.message) || "取得できませんでした。");
+    }
+    const value = typeof data.value === "string" ? data.value : "";
+    return okLines([line("message", `取得しました: ${path}`), rawLine("value", encodeValue(value))]);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    return failLines(errorText(err));
+  }
+}
+
+async function opDevStorageList() {
+  if (!client.isLoggedIn()) return authFailure();
+  const prefix = stateValue("devStoragePrefix").trim();
+  try {
+    const res = await client.request({ method: "GET", path: "/v1/storage/list", body: prefix ? { prefix } : {} });
+    const data = res && res.response && res.response.data;
+    if (!data || data.ok === false) {
+      return failLines((data && data.error && data.error.message) || "一覧を取得できませんでした。");
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    const lines = [line("message", items.length ? `${items.length} 件のパスが見つかりました。` : "該当するパスはありません。")];
+    for (const item of items) {
+      lines.push(`item\t${clean(item.path)}\t${clean(`${item.value_chars} 文字 · 更新 ${formatDateTime(item.updated_at)}`)}`);
+    }
+    return okLines(lines);
+  } catch (err) {
+    if (isAuthFailure(err)) return authFailure();
+    return failLines(errorText(err));
+  }
+}
+
 // ---------- bridge entry ----------
 
 const BRIDGE_MARK = "/__bridge__/";
@@ -200,6 +423,14 @@ async function bridgeGet(url) {
     if (op === "passkeys") return await opPasskeys();
     if (op === "addPasskey") return await opAddPasskey();
     if (op === "logout") return await opLogout();
+    if (op === "devinfo") return await opDevInfo();
+    if (op === "devpasskeys") return await opDevPasskeys();
+    if (op === "devrenew") return await opDevRenew();
+    if (op === "devreissue") return await opDevReissue();
+    if (op === "devmigrate") return await opDevMigrate();
+    if (op === "devstorageput") return await opDevStoragePut();
+    if (op === "devstorageget") return await opDevStorageGet();
+    if (op === "devstoragelist") return await opDevStorageList();
     return failLines(GENERIC);
   } catch (err) {
     if (isAuthFailure(err)) return authFailure();
@@ -244,6 +475,95 @@ function whenVisible(fn) {
   });
 }
 
+// ---------- Artichoke 共通フッター（v2）をアプリのスクロール領域の末尾へ移す ----------
+
+// headerv2.js が body の末尾に置いた <footer> を、いま表示中の mosaicboard ウィンドウの
+// 内容の最後に移してページの締めにする（NaeCSS と同じ組み合わせ方）。画面遷移で
+// ウィンドウが作り直されたら、新しいほうの末尾へ移し直す。
+const COMMON_FOOTER_SELECTOR = "footer";
+function placeCommonFooter() {
+  const selectors = ["#app-root .mb-window-content", "body"];
+  let host = null;
+  for (const sel of selectors) {
+    const list = document.querySelectorAll(sel);
+    if (list.length) { host = list[list.length - 1]; break; }
+  }
+  if (!host) return;
+  let footer = host.querySelector(":scope > footer");
+  if (!footer) {
+    for (const sel of selectors) {
+      const list = document.querySelectorAll(sel);
+      for (const el of list) {
+        const f = el.querySelector(":scope > footer");
+        if (f) { footer = f; break; }
+      }
+      if (footer) break;
+    }
+  }
+  if (!footer) return;
+  if (footer.parentElement !== host) host.appendChild(footer);
+}
+
+// 「詳細・開発者向け」画面がマウントされたら Wren に知らせ、詳細データを読み込ませる。
+let announcedDeveloperScreen = null;
+function announceDeveloperScreen() {
+  const runtime = window.mosaicboard && window.mosaicboard.runtime;
+  if (!runtime || !runtime.engine) return;
+  const page = document.querySelector('#app-root [data-mb-id="devPage"]');
+  if (!page || page === announcedDeveloperScreen) return;
+  announcedDeveloperScreen = page;
+  try {
+    runtime.engine.callAppWithString("onDeveloperOpened", "", runtime.wrenFile || "logic.wren");
+  } catch { /* the developer screen still opens with its default values */ }
+}
+
+// メイン画面がマウントし直されたとき（詳細画面から戻ったときなど）にも Wren へ知らせる。
+// 要素の表示/非表示はノードごとの状態なので、戻った先でログイン状態に合わせて付け直す。
+let announcedMainScreen = null;
+function announceMainScreen() {
+  const runtime = window.mosaicboard && window.mosaicboard.runtime;
+  if (!runtime || !runtime.engine) return;
+  const page = document.querySelector('#app-root [data-mb-id="page"]');
+  if (!page || page === announcedMainScreen) return;
+  announcedMainScreen = page;
+  try {
+    runtime.engine.callAppWithString("onMainScreenMounted", "", runtime.wrenFile || "logic.wren");
+  } catch { /* keep the default nodes */ }
+}
+
+function watchCommonChrome() {
+  let queued = false;
+  const run = () => {
+    queued = false;
+    placeCommonFooter();
+    announceDeveloperScreen();
+    announceMainScreen();
+  };
+  const queue = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(run);
+  };
+  try {
+    new MutationObserver(queue).observe(document.body, { childList: true, subtree: true });
+  } catch { /* ignore */ }
+  queue();
+}
+
+// developer.html の互換リダイレクト（./#developer）や直接の #developer を開いたときに、
+// ログイン済みなら「詳細・開発者向け」画面を開く。未ログインならログイン後に開くよう Wren に印を付ける。
+function honorDeveloperHash() {
+  if (typeof location === "undefined" || location.hash !== "#developer") return;
+  try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+  const runtime = window.mosaicboard && window.mosaicboard.runtime;
+  if (!runtime) return;
+  if (client.isLoggedIn()) {
+    Promise.resolve(runtime.navigate("developer")).catch(() => { /* stay on the main screen */ });
+  } else {
+    try { runtime.engine.callAppWithString("armDeveloperHash", "", runtime.wrenFile || "logic.wren"); } catch { /* ignore */ }
+  }
+}
+
 let started = false;
 
 function onReady(event) {
@@ -262,15 +582,42 @@ function onReady(event) {
     },
   };
 
+  // ホストから Wren を呼んだ直後にも、UI.navigate / UI.back が立てた保留アクションを実行する
+  // （イベントや HTTP コールバック経由のときはランタイム自身が実行する）。
+  const runPendingUiAction = () => {
+    const action = runtime._pendingAction;
+    if (!action) return;
+    runtime._pendingAction = null;
+    try {
+      if (typeof runtime._runAction === "function") {
+        Promise.resolve(runtime._runAction(action)).catch(() => { /* keep the current screen */ });
+      } else if (action.type === "back") {
+        Promise.resolve(runtime.back()).catch(() => { /* keep the current screen */ });
+      }
+    } catch { /* ignore */ }
+  };
   const apply = (message = "") => {
     try {
       const extra = message ? [line("message", message)] : [];
       runtime.engine.callAppWithString("applySession", sessionLines(extra), runtime.wrenFile || "logic.wren");
     } catch { /* the app still starts in its logged-out state */ }
+    runPendingUiAction();
   };
-  const reveal = () => requestAnimationFrame(() => document.documentElement.setAttribute("data-mb-ready", "1"));
+  const reveal = () => requestAnimationFrame(() => {
+    document.documentElement.setAttribute("data-mb-ready", "1");
+    honorDeveloperHash();
+  });
   let revealed = false;
   const revealOnce = () => { if (!revealed) { revealed = true; reveal(); } };
+
+  watchCommonChrome();
+  if (location.hash === "#developer") {
+    // 遷移が始まる前に Wren が「ログイン後に開く」印を付けられるよう、起動直後に一度だけ伝える
+    // （ログイン済みの場合は reveal 後の honorDeveloperHash が runtime.navigate で開く）。
+    if (!client.isLoggedIn()) {
+      try { runtime.engine.callAppWithString("armDeveloperHash", "", runtime.wrenFile || "logic.wren"); } catch { /* ignore */ }
+    }
+  }
 
   const boot = async () => {
     // Wait for the redirect fragment (if any) to be consumed and credentials saved.
@@ -350,7 +697,7 @@ adoptLegacySession();
 
 window.addEventListener("mosaicboard:ready", onReady);
 
-import(`${ENGINE_URL}?app=${encodeURIComponent(APP_MANIFEST)}`).then(() => {
+import(`${ENGINE_URL}?app=${encodeURIComponent(APP_MANIFEST)}&top=52`).then(() => {
   // app.js reports a fatal boot error on window.mosaicboard instead of the ready event.
   if (window.mosaicboard && window.mosaicboard.fatalError) {
     document.documentElement.setAttribute("data-mb-ready", "1");

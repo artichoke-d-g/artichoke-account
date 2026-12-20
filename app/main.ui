@@ -1,4 +1,4 @@
-<window transition="smooth" back="false">
+<window transition="fullscreen" back="false">
   <column id="page" spacing="0">
 
     <!-- ============================================================
@@ -132,6 +132,15 @@
             </row>
             <text id="policyCardText" size="13">Artichoke Account の利用規約と、個人情報の取り扱いについて確認できます。</text>
             <button id="policyBtn" variant="text" size="s" icon-end="open_in_new" on-click="openPolicies">利用規約・個人情報処理政策を見る</button>
+          </card>
+
+          <card id="developerCard" spacing="10">
+            <row id="developerCardHead" spacing="10">
+              <icon name="code" size="24"/>
+              <text id="developerCardTitle" size="18">詳細・開発者向け</text>
+            </row>
+            <text id="developerCardText" size="13">この端末のセッション、同期状態、復号キー、ストレージなどの詳しい情報を確認できます。通常の利用では必要ありません。</text>
+            <button id="openDeveloper" variant="outlined" size="m" icon-end="continue" transition="fullscreen" on-click="openDeveloper">詳細・開発者向け情報を開く</button>
           </card>
         </column>
 
