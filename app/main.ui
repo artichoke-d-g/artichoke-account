@@ -88,7 +88,6 @@
               <text id="passkeyCardTitle" size="18">パスキー</text>
             </row>
             <text id="passkeyCardText" size="13">パスキーを使うと、指紋・顔認証・画面ロックで、パスワードを入力せずにログインできます。</text>
-            <text id="passkeyEmpty" size="14">登録されているパスキーはありません。</text>
             <list id="passkeyList">
               <list-item id="pkPlaceholder" icon="key">パスキー</list-item>
             </list>

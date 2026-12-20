@@ -230,13 +230,12 @@ class App {
       i = i + 1
     }
     if (count == 0) {
-      UI.hide("passkeyList")
-      UI.show("passkeyEmpty")
+      // 0 件のときは一覧の中に空の案内を 1 行だけ出す（別要素の表示切り替えで一瞬重なるのを避ける）。
+      DOM.setContent("passkeyList", "<list-item id=\"pkEmptyRow\" icon=\"info\">登録されているパスキーはありません。</list-item>")
     } else {
       DOM.setContent("passkeyList", xml)
-      UI.hide("passkeyEmpty")
-      UI.show("passkeyList")
     }
+    UI.show("passkeyList")
   }
 
   addPasskey() {
