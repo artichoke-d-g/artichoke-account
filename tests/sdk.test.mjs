@@ -354,6 +354,7 @@ test("SDK: login via Worker-hosted login UI (/login) — iframe/popup, strict or
   assert.match(nonce, /^[A-Za-z0-9_-]{16,64}$/);
   assert.match(iframe.attrs.sandbox, /allow-scripts/);
   assert.match(iframe.attrs.sandbox, /allow-same-origin/);
+  assert.match(iframe.attrs.sandbox, /allow-forms/, "the login form inside the sandboxed iframe needs allow-forms");
   assert.match(iframe.attrs.allow, /publickey-credentials-get/);
 
   // Build the credentials payload the Worker-hosted page posts after a real 6-step login.
