@@ -534,14 +534,14 @@ test("SDK: no SSO session → one redirect, sso_none consumed, cooldown stops a 
   assert.equal(later.redirecting, true);
   assert.equal(win.location.assigned.length, 2);
 
-  // Right after a logout (loggedOut flag) automatic redirect SSO is suppressed.
+  // Right after a logout (loggedOut flag, per tab) automatic redirect SSO is suppressed.
   const loggedOutWin = makeFakeWindow({ href: ART_PATH, sessionStore: memoryStorage() });
-  const loggedOutStore = memoryStorage();
-  loggedOutStore.setItem("artichoke.v1.loggedOut", JSON.stringify({ v: 1, at: w.clock.now }));
+  const loggedOutSession = memoryStorage();
+  loggedOutSession.setItem("artichoke.v1.loggedOut", JSON.stringify({ v: 1, at: w.clock.now }));
   const { fetchImpl: f2 } = makeBrowserFetch({ jar, pageOrigin: ART_ORIGIN, blockThirdPartyCookie: true });
   const suppressedClient = new ArtichokeClient({
-    baseUrl: "https://artichoke.example", seriesId: null, storage: loggedOutStore,
-    windowRef: loggedOutWin, fetchImpl: f2, now: () => w.clock.now, sessionStorage: memoryStorage(),
+    baseUrl: "https://artichoke.example", seriesId: null, storage: memoryStorage(),
+    windowRef: loggedOutWin, fetchImpl: f2, now: () => w.clock.now, sessionStorage: loggedOutSession,
   });
   assert.equal(suppressedClient.isLoggedOutSuppressed(), true);
   const suppressed = await suppressedClient.ensureSilentSSO();
@@ -549,12 +549,24 @@ test("SDK: no SSO session → one redirect, sso_none consumed, cooldown stops a 
   assert.equal(suppressed.reason, "logged_out");
   assert.equal(loggedOutWin.location.assigned.length, 0, "no redirect right after logout");
 
+  // A NEW tab (fresh sessionStorage) is not suppressed: it may pick up a fresh login done on
+  // another origin with a single /v1/sso/check roundtrip.
+  const newTabWin = makeFakeWindow({ href: ART_PATH, sessionStore: memoryStorage() });
+  const newTabClient = new ArtichokeClient({
+    baseUrl: "https://artichoke.example", seriesId: null, storage: memoryStorage(),
+    windowRef: newTabWin, fetchImpl: f2, now: () => w.clock.now, sessionStorage: memoryStorage(),
+  });
+  assert.equal(newTabClient.isLoggedOutSuppressed(), false);
+  const newTabRes = await newTabClient.ensureSilentSSO();
+  assert.equal(newTabRes.redirecting, true, "a new tab is allowed one redirect check after a logout elsewhere");
+  assert.equal(newTabWin.location.assigned.length, 1);
+
   // A successful password login clears the flag.
   await suppressedClient.login({ id: "alice", mode: "password", password: "password123" });
   assert.equal(suppressedClient.isLoggedOutSuppressed(), false);
 
   // The suppression also expires after a while ("right after logout": not forever).
-  loggedOutStore.setItem("artichoke.v1.loggedOut", JSON.stringify({ v: 1, at: w.clock.now }));
+  loggedOutSession.setItem("artichoke.v1.loggedOut", JSON.stringify({ v: 1, at: w.clock.now }));
   assert.equal(suppressedClient.isLoggedOutSuppressed(), true);
   w.advance(11 * 60 * 1000);
   assert.equal(suppressedClient.isLoggedOutSuppressed(), false);
