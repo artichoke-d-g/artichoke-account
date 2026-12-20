@@ -1,0 +1,389 @@
+import test, { before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { setupWorld, ALLOWED_ORIGINS, ADMIN_KEY, SENTARO_ORIGIN } from "./helpers/harness.mjs";
+import { SoftwareAuthenticator } from "./helpers/authenticator.mjs";
+import { sha256Hex, aesGcmDecryptB64, base64UrlToBytes } from "../artichoke-worker/src/util.js";
+
+let w;
+const BASE_TIME = Date.UTC(2026, 11, 20, 0, 0, 0);
+
+before(async () => {
+  w = await setupWorld();
+  await w.bootstrap();
+});
+after(async () => { await w.stop(); });
+beforeEach(() => {
+  w.setNow(BASE_TIME);
+  w.seriesB.state.failing = false; w.seriesB.state.delayMs = 0; w.seriesB.state.attempts = 0;
+  w.seriesC.state.failing = false; w.seriesC.state.delayMs = 0; w.seriesC.state.attempts = 0;
+  w.seriesB.calls.length = 0; w.seriesC.calls.length = 0;
+  w.sentaroObs.verifyPayloads.length = 0; w.sentaroObs.verifyTokenStates.length = 0;
+});
+
+test("health endpoints and backward-compatible existing 0F8 worker", async () => {
+  const h = await w.artichoke({ method: "GET", path: "/health" });
+  assert.equal(h.status, 200);
+  assert.equal(h.json.ok, true);
+  assert.equal(h.json.bindings.db, true);
+
+  const sh = await w.sentaro({ method: "GET", path: "/health" });
+  assert.equal(sh.status, 200);
+  assert.equal(sh.json.ok, true);
+  assert.equal(sh.json.service, "sentaro-0f8-accounts");
+
+  const eh = await w.sentaro({ method: "GET", path: "/v1/artichoke/health" });
+  assert.equal(eh.status, 200);
+  assert.equal(eh.json.secretsConfigured.storageMasterKey, true);
+
+  // Existing 0F8 login still works exactly as before (backward compatibility).
+  const oldLogin = await w.sentaro({ path: "/v1/auth/login", body: { id: "alice", password: "password123" }, origin: SENTARO_ORIGIN });
+  assert.equal(oldLogin.status, 200);
+  assert.equal(oldLogin.json.ok, true);
+  assert.equal(typeof oldLogin.json.token, "string");
+  assert.equal(typeof oldLogin.json.dataAccessKey, "string");
+  // Existing accounts table still holds the original untouched rows / columns.
+  const acc = await w.sentaroDb.prepare("SELECT id, pw_hash1, pw_hash2, data FROM accounts WHERE id = ?").bind("alice").first();
+  assert.equal(acc.id, "alice");
+  assert.match(acc.pw_hash1, /^v1\$pbkdf2-sha256\$/);
+  assert.equal(acc.data, JSON.stringify({ v: 2, domains: {} }));
+  const tables = (await w.sentaroDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).results.map((r) => r.name);
+  for (const t of ["accounts", "login_rate_limit", "artichoke_tokens", "artichoke_request_dedup", "artichoke_storage", "artichoke_migrations"]) {
+    assert.ok(tables.includes(t), `table ${t} should exist`);
+  }
+});
+
+test("login 6 steps: pending until series verify, waits for all other series, AES-256-GCM token, key never stored", async () => {
+  w.seriesB.state.delayMs = 150; // delay in step 4 notification
+  w.seriesB.state.notifiedAt = 0;
+  const startedReal = w.realDateNow();
+  const res = await w.login("alice");
+  const finishedReal = w.realDateNow();
+  const elapsed = finishedReal - startedReal;
+
+  assert.equal(res.status, 200, res.text);
+  const b = res.json;
+  assert.equal(b.ok, true);
+  assert.equal(typeof b.token_id, "string");
+  assert.match(b.decrypt_key, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(b.expires_at - b.issued_at, 72 * 60 * 60 * 1000, "token lifetime max 3 days");
+  assert.equal(b.renew_after - b.issued_at, 24 * 60 * 60 * 1000, "renewal every 24h");
+  assert.equal(b.degraded, false);
+  assert.equal(b.sync.status, "full");
+  assert.deepEqual(b.sync.failed_series, []);
+  assert.equal(b.login_mode, "password");
+  assert.equal(b.token, undefined, "raw token must not be returned to client");
+  assert.equal(b.sync.results.length, 2, "other series notified: series-b, series-c");
+
+  // Client got the answer only after the slow other-series notification finished.
+  assert.ok(w.seriesB.state.notifiedAt > 0, "series-b was notified");
+  assert.ok(elapsed >= 130, `login must wait for other-series notification (elapsed=${elapsed}ms)`);
+  assert.ok(w.seriesB.state.notifiedAt <= finishedReal);
+
+  // Step 2/3: token was pending (no ciphertext) while the owning series verified the login info.
+  assert.deepEqual(w.sentaroObs.verifyTokenStates.at(-1), { status: "pending", ciphertext: null });
+  assert.equal(w.sentaroObs.verifyPayloads.at(-1).password, "password123");
+  assert.equal(w.sentaroObs.verifyPayloads.at(-1).token_hash.length, 64);
+
+  // Step 6: DB holds encrypted token, hash, token_id, expiry, status — never the decrypt key nor raw token.
+  const row = await w.artichokeDb.prepare("SELECT * FROM tokens WHERE token_id = ?").bind(b.token_id).first();
+  assert.equal(row.status, "active");
+  assert.equal(row.sync_status, "full");
+  assert.equal(row.expires_at - row.issued_at, 72 * 60 * 60 * 1000);
+  assert.match(row.token_hash, /^[0-9a-f]{64}$/);
+  assert.ok(row.token_ciphertext && row.token_ciphertext.length > 20);
+  assert.equal(row.key_check, await sha256Hex("artichoke-key-check\0" + b.decrypt_key));
+  assert.notEqual(row.key_check, b.decrypt_key);
+  const rawToken = await aesGcmDecryptB64(base64UrlToBytes(b.decrypt_key), row.token_ciphertext, `artichoke-token\0${b.token_id}`);
+  assert.equal(await sha256Hex(rawToken), row.token_hash);
+  const dumpText = JSON.stringify(w.artichokeDb.dumpAll());
+  assert.ok(!dumpText.includes(b.decrypt_key), "decrypt key must not exist anywhere in server DB");
+  assert.ok(!dumpText.includes(rawToken), "raw token must not exist anywhere in server DB");
+
+  // Step 4: other series stored the same token hash; owning series stored the hash via verify.
+  const bHashCalls = w.seriesB.calls.filter((c) => c.path === "/v1/artichoke/store-token-hash");
+  const cHashCalls = w.seriesC.calls.filter((c) => c.path === "/v1/artichoke/store-token-hash");
+  assert.equal(bHashCalls.at(-1).body.token_hash, row.token_hash);
+  assert.equal(cHashCalls.at(-1).body.token_hash, row.token_hash);
+  assert.ok(bHashCalls.at(-1).sigValid && cHashCalls.at(-1).sigValid, "series calls must be HMAC signed");
+  const own = await w.sentaroDb.prepare("SELECT * FROM artichoke_tokens WHERE token_id = ?").bind(b.token_id).first();
+  assert.equal(own.status, "active");
+  assert.equal(own.token_hash, row.token_hash);
+});
+
+test("login failure: wrong password is rejected, token marked rejected, other series not notified", async () => {
+  const before = w.seriesB.calls.filter((c) => c.path === "/v1/artichoke/store-token-hash").length;
+  const res = await w.login("alice", "wrong-password-x");
+  assert.equal(res.status, 401);
+  assert.equal(res.json.error.code, "invalid_credentials");
+  const rejected = (await w.artichokeDb.prepare("SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND status = 'rejected'").bind("alice").first()).n;
+  assert.ok(rejected >= 1);
+  const after = w.seriesB.calls.filter((c) => c.path === "/v1/artichoke/store-token-hash").length;
+  assert.equal(after, before, "no other-series notification on failed login");
+  const own = await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM artichoke_tokens WHERE user_id = ? AND status = 'pending'").bind("alice").first();
+  assert.equal(own.n, 0, "pending token removed when verification fails");
+});
+
+test("login modes: passkey registration/authentication and 'both' (MFA)", async () => {
+  // Enroll passkey for alice using her active password-login credentials.
+  const creds = (await w.login("alice")).json;
+  const optRes = await w.artichoke({ path: "/v1/passkeys/register/options", body: { id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key } });
+  assert.equal(optRes.status, 200, optRes.text);
+  const authenticator = new SoftwareAuthenticator({ rpId: "artichoke-d-g.github.io", origin: "https://artichoke-d-g.github.io" });
+  const credential = await authenticator.makeCredential({ challenge: optRes.json.options.challenge });
+  const regRes = await w.artichoke({
+    path: "/v1/passkeys/register",
+    body: { id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key, challenge_id: optRes.json.challenge_id, credential, label: "test key" },
+  });
+  assert.equal(regRes.status, 201, regRes.text);
+  assert.equal(regRes.json.algorithm, -7);
+
+  // Mode 2: passkey only.
+  const authOpt = await w.artichoke({ path: "/v1/auth/passkey/options", body: { series_id: "sentaro", id: "alice" } });
+  assert.equal(authOpt.status, 200, authOpt.text);
+  assert.ok(authOpt.json.options.allowCredentials.length >= 1);
+  const assertion = await authenticator.makeAssertion({ challenge: authOpt.json.options.challenge, challenge_id: authOpt.json.challenge_id });
+  const pkLogin = await w.artichoke({ path: "/v1/auth/login", body: { series_id: "sentaro", id: "alice", mode: "passkey", passkey: assertion } });
+  assert.equal(pkLogin.status, 200, pkLogin.text);
+  assert.equal(pkLogin.json.login_mode, "passkey");
+  const verifyPayload = w.sentaroObs.verifyPayloads.at(-1);
+  assert.equal(verifyPayload.mode, "passkey");
+  assert.equal(verifyPayload.password, undefined, "passkey login must not send password to series");
+  assert.deepEqual(verifyPayload.passkey, { credential_id: assertion.credentialId, verified: true });
+
+  // Replay of the same assertion (used challenge) must fail.
+  const replay = await w.artichoke({ path: "/v1/auth/login", body: { series_id: "sentaro", id: "alice", mode: "passkey", passkey: assertion } });
+  assert.equal(replay.status, 400);
+  assert.equal(replay.json.error.code, "challenge_invalid");
+
+  // Mode 3: both (password + passkey) — a fresh assertion is required.
+  const opt2 = await w.artichoke({ path: "/v1/auth/passkey/options", body: { series_id: "sentaro", id: "alice" } });
+  const assertion2 = await authenticator.makeAssertion({ challenge: opt2.json.options.challenge, challenge_id: opt2.json.challenge_id });
+  const both = await w.artichoke({ path: "/v1/auth/login", body: { series_id: "sentaro", id: "alice", mode: "both", password: "password123", passkey: assertion2 } });
+  assert.equal(both.status, 200, both.text);
+  assert.equal(both.json.login_mode, "both");
+
+  // both with wrong password → rejected even though passkey is valid.
+  const opt3 = await w.artichoke({ path: "/v1/auth/passkey/options", body: { series_id: "sentaro", id: "alice" } });
+  const assertion3 = await authenticator.makeAssertion({ challenge: opt3.json.options.challenge, challenge_id: opt3.json.challenge_id });
+  const bothBad = await w.artichoke({ path: "/v1/auth/login", body: { series_id: "sentaro", id: "alice", mode: "both", password: "wrong-password", passkey: assertion3 } });
+  assert.equal(bothBad.status, 401);
+
+  // both with corrupted passkey signature → rejected before contacting series.
+  const opt4 = await w.artichoke({ path: "/v1/auth/passkey/options", body: { series_id: "sentaro", id: "alice" } });
+  const assertion4 = await authenticator.makeAssertion({ challenge: opt4.json.options.challenge, challenge_id: opt4.json.challenge_id, corruptSignature: true });
+  const bothBadSig = await w.artichoke({ path: "/v1/auth/login", body: { series_id: "sentaro", id: "alice", mode: "both", password: "password123", passkey: assertion4 } });
+  assert.equal(bothBadSig.status, 401);
+  assert.equal(bothBadSig.json.error.code, "passkey_signature_invalid");
+});
+
+test("data access 4 steps + request_id dedup + new storage (plaintext path, encrypted value)", async () => {
+  const creds = (await w.login("alice")).json;
+  const putReqId = "req-put-0001";
+  const put = await w.artichoke({
+    path: "/v1/data",
+    body: {
+      id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: putReqId,
+      request: { method: "PUT", path: "/v1/storage/put", body: { path: "notes/dir/file1.txt", value: "secret-value-123" } },
+    },
+  });
+  assert.equal(put.status, 200, put.text);
+  assert.equal(put.json.ok, true);
+  assert.equal(put.json.series_id, "sentaro");
+  assert.equal(put.json.response.status, 200);
+  assert.equal(put.json.response.data.ok, true);
+  assert.equal(put.json.response.data.stored, true);
+
+  // DB: path plaintext, value ciphertext only.
+  const row = await w.sentaroDb.prepare("SELECT * FROM artichoke_storage WHERE user_id = ? AND path = ?").bind("alice", "notes/dir/file1.txt").first();
+  assert.equal(row.path, "notes/dir/file1.txt");
+  assert.ok(row.value_ciphertext.startsWith("v1."));
+  assert.ok(!row.value_ciphertext.includes("secret-value-123"));
+  assert.ok(!JSON.stringify(row).includes("secret-value-123"));
+
+  const get = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: "req-get-0001", request: { method: "GET", path: "/v1/storage/get", query: { path: "notes/dir/file1.txt" } } },
+  });
+  assert.equal(get.status, 200);
+  assert.equal(get.json.response.data.value, "secret-value-123");
+
+  // Dedup at Artichoke: resending the same request_id returns the stored result without calling the series again.
+  const dataCallsBefore = w.sentaroCalls("/v1/artichoke/data");
+  const putAgain = await w.artichoke({
+    path: "/v1/data",
+    body: {
+      id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: putReqId,
+      request: { method: "PUT", path: "/v1/storage/put", body: { path: "notes/dir/file1.txt", value: "secret-value-123" } },
+    },
+  });
+  assert.equal(putAgain.status, 200);
+  assert.equal(putAgain.headers.get("x-artichoke-replayed"), "1");
+  assert.deepEqual(putAgain.json, put.json);
+  assert.equal(w.sentaroCalls("/v1/artichoke/data"), dataCallsBefore, "duplicate request_id must not reach the series again");
+  const dedupRow = await w.artichokeDb.prepare("SELECT * FROM request_dedup WHERE token_id = ? AND request_id = ?").bind(creds.token_id, putReqId).first();
+  assert.ok(dedupRow);
+  const seriesDedupRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_request_dedup WHERE request_id = ?").bind(putReqId).first();
+  assert.equal(seriesDedupRow.status, "done");
+
+  // List works and shows only metadata.
+  const list = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: "req-list-0001", request: { method: "GET", path: "/v1/storage/list", body: { prefix: "notes/" } } },
+  });
+  assert.equal(list.json.response.data.items.length, 1);
+  assert.equal(list.json.response.data.items[0].path, "notes/dir/file1.txt");
+
+  // Wrong decrypt key rejected.
+  const wrongKey = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "alice", token_id: creds.token_id, decrypt_key: "A".repeat(43), request_id: "req-badkey-0001", request: { method: "GET", path: "/v1/storage/get", body: { path: "notes/dir/file1.txt" } } },
+  });
+  assert.equal(wrongKey.status, 401);
+  assert.equal(wrongKey.json.error.code, "invalid_decrypt_key");
+
+  // Unknown data path is surfaced as a series-level 404 envelope.
+  const unknown = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "alice", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: "req-unknown-0001", request: { method: "GET", path: "/v1/nope" } },
+  });
+  assert.equal(unknown.status, 200);
+  assert.equal(unknown.json.response.status, 404);
+  assert.equal(unknown.json.response.data.ok, false);
+});
+
+test("logout steps 0-4, repeated logout, expired-token client-only completion, wrong key", async () => {
+  const creds = (await w.login("bob")).json;
+  const revokeBeforeB = w.seriesB.state.revokeCalls;
+  const out = await w.artichoke({ path: "/v1/auth/logout", body: { id: "bob", token_id: creds.token_id, decrypt_key: creds.decrypt_key } });
+  assert.equal(out.status, 200, out.text);
+  assert.equal(out.json.logged_out, true);
+  assert.equal(out.json.already_invalid, false);
+  assert.equal(out.json.all_series_revoked, true);
+  assert.equal(w.seriesB.state.revokeCalls, revokeBeforeB + 1);
+  const row = await w.artichokeDb.prepare("SELECT * FROM tokens WHERE token_id = ?").bind(creds.token_id).first();
+  assert.equal(row.status, "revoked");
+  assert.equal(row.revoke_reason, "logout");
+  assert.equal(row.token_ciphertext, null);
+
+  const afterLogout = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "bob", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: "req-afterlogout-1", request: { method: "GET", path: "/v1/storage/list" } },
+  });
+  assert.equal(afterLogout.status, 401);
+  assert.equal(afterLogout.json.error.code, "token_revoked");
+
+  const again = await w.artichoke({ path: "/v1/auth/logout", body: { id: "bob", token_id: creds.token_id, decrypt_key: creds.decrypt_key } });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.already_invalid, true);
+  assert.equal(again.json.client_only, true);
+
+  // Expired token: server already invalid → client-only completion (no series revoke call).
+  const creds2 = (await w.login("bob")).json;
+  w.advance(72 * 60 * 60 * 1000 + 1000);
+  const revokeBefore2 = w.seriesB.state.revokeCalls;
+  const expiredLogout = await w.artichoke({ path: "/v1/auth/logout", body: { id: "bob", token_id: creds2.token_id, decrypt_key: creds2.decrypt_key } });
+  assert.equal(expiredLogout.status, 200);
+  assert.equal(expiredLogout.json.already_invalid, true);
+  assert.equal(expiredLogout.json.client_only, true);
+  assert.equal(w.seriesB.state.revokeCalls, revokeBefore2);
+
+  // Wrong decrypt key: refused, token remains active.
+  w.setNow(BASE_TIME);
+  const creds3 = (await w.login("bob")).json;
+  const bad = await w.artichoke({ path: "/v1/auth/logout", body: { id: "bob", token_id: creds3.token_id, decrypt_key: "B".repeat(43) } });
+  assert.equal(bad.status, 401);
+  assert.equal(bad.json.error.code, "invalid_decrypt_key");
+  const still = await w.artichokeDb.prepare("SELECT status FROM tokens WHERE token_id = ?").bind(creds3.token_id).first();
+  assert.equal(still.status, "active");
+});
+
+test("logout UI page, CSP, origin allowlist and CORS headers", async () => {
+  const html = await w.artichoke({ method: "GET", path: "/logout.html" });
+  assert.equal(html.status, 200);
+  const csp = html.headers.get("content-security-policy");
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /frame-ancestors 'self' https:\/\/artichoke-d-g\.github\.io/);
+  assert.match(html.text, /\/logout\.js/);
+  const js = await w.artichoke({ method: "GET", path: "/logout.js" });
+  assert.equal(js.status, 200);
+  assert.match(js.text, /postMessage/);
+  assert.match(js.text, /artichoke-logout-confirmed/);
+
+  const blocked = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: "https://evil.example" });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.json.error.code, "origin_not_allowed");
+
+  const allowed = await w.artichoke({ path: "/v1/auth/login", body: {}, origin: "https://artichoke-d-g.github.io" });
+  assert.equal(allowed.headers.get("access-control-allow-origin"), "https://artichoke-d-g.github.io");
+
+  const adminNoAuth = await w.artichoke({ path: "/v1/admin/series", body: {} });
+  assert.equal(adminNoAuth.status, 401);
+  assert.equal(adminNoAuth.json.error.code, "admin_unauthorized");
+  const adminWrong = await w.artichoke({ path: "/v1/admin/series", body: {}, headers: { Authorization: "Bearer wrong" } });
+  assert.equal(adminWrong.status, 401);
+});
+
+test("login HTML host page: /login, /ui/login, CSP, brand, 3 mode switch and series selector (Sentaro)", async () => {
+  for (const path of ["/login", "/ui/login"]) {
+    const page = await w.artichoke({ method: "GET", path });
+    assert.equal(page.status, 200, `${path} must be 200`);
+    assert.match(page.headers.get("content-type"), /text\/html; charset=utf-8/);
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+    const csp = page.headers.get("content-security-policy");
+    assert.match(csp, /default-src 'none'/);
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /connect-src 'self'/);
+    assert.match(csp, /base-uri 'none'/);
+    assert.match(csp, /form-action 'none'/);
+    assert.match(csp, /frame-ancestors 'self' https:\/\/artichoke-d-g\.github\.io https:\/\/search3958\.github\.io/);
+    // Brand colors and outline (Artichoke #00BBBB / #141C24, translucent blur card)
+    assert.match(page.text, /#00BBBB/i);
+    assert.match(page.text, /#141C24/i);
+    assert.match(page.text, /backdrop-filter:\s*blur/);
+    // Mode switch: password / passkey / both + series selection (Sentaro)
+    for (const id of ["login-form", "series", "mode-password", "mode-passkey", "mode-both", "id", "password", "password-field", "submit", "cancel", "status"]) {
+      assert.match(page.text, new RegExp(`id="${id}"`), `missing element #${id}`);
+    }
+    assert.match(page.text, /<option value="sentaro"[^>]*>Sentaro<\/option>/);
+    assert.match(page.text, /data-mode="password"/);
+    assert.match(page.text, /data-mode="passkey"/);
+    assert.match(page.text, /data-mode="both"/);
+    // Only external script (strict CSP); no inline handlers or inline script blocks.
+    assert.match(page.text, /<script src="\/login\.js"><\/script>/);
+    assert.ok(!/<script(?![^>]*\bsrc=)/i.test(page.text), "login page must not contain inline scripts");
+    assert.ok(!/\son[a-z]+\s*=/i.test(page.text), "login page must not contain inline event handlers");
+    // Requester origins allowlist is embedded for the postMessage origin check.
+    assert.match(page.text, /data-origins="https:\/\/artichoke-d-g\.github\.io https:\/\/search3958\.github\.io"/);
+  }
+
+  const js = await w.artichoke({ method: "GET", path: "/login.js" });
+  assert.equal(js.status, 200);
+  assert.match(js.headers.get("content-type"), /application\/javascript; charset=utf-8/);
+  assert.equal(js.headers.get("cache-control"), "no-store");
+  assert.equal(js.headers.get("x-content-type-options"), "nosniff");
+  assert.match(js.text, /\/v1\/auth\/login/);
+  assert.match(js.text, /\/v1\/auth\/passkey\/options/);
+  assert.match(js.text, /artichoke-login-success/);
+  assert.match(js.text, /artichoke-login-cancelled/);
+  assert.match(js.text, /postMessage\([^)]*requesterOrigin\)/);
+  assert.match(js.text, /allowedOrigins\.indexOf\(parsed\.origin\) !== -1/);
+  assert.match(js.text, /data-origins/);
+  assert.match(js.text, /\/\^\[A-Za-z0-9_-\]\{16,64\}\$\/\.test\(nonce\)/);
+  assert.match(js.text, /textContent/);
+  assert.ok(!/\b(innerHTML|outerHTML|document\.write|insertAdjacentHTML|eval|Function\()/.test(js.text), "login JS must not use unsafe DOM sinks");
+  // The password value is only sent to /v1/auth/login, never posted to the host window.
+  assert.ok(!/postMessage\([^)]*password/i.test(js.text));
+
+  // /logout alias serves the same logout page as /logout.html, with the stricter CSP (connect-src none).
+  const logoutAlias = await w.artichoke({ method: "GET", path: "/logout" });
+  const logoutHtml = await w.artichoke({ method: "GET", path: "/logout.html" });
+  assert.equal(logoutAlias.status, 200);
+  assert.equal(logoutAlias.text, logoutHtml.text);
+  assert.match(logoutAlias.headers.get("content-security-policy"), /connect-src 'none'/);
+
+  // Static pages are served without requiring an Origin header (loaded in an iframe/popup).
+  const noOrigin = await w.artichoke({ method: "GET", path: "/login" });
+  assert.equal(noOrigin.status, 200);
+});

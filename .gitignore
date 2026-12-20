@@ -1,0 +1,17 @@
+# --- 公開リポジトリには含めないローカル専用ファイル ---
+# 現行本番 Worker（sentaro-0f8-accounts）のバックアップ・実環境メモ
+sentaro-existing/
+# ビルド成果物: 現行本番 worker.js 全文を含むため公開しない（ローカルで build-patched-worker.mjs が生成）
+sentaro-0f8-extension/dist/
+# 本番運用メモ（Cloudflare アカウント ID・D1 ID・version ID・トークン名などを含む）
+PRODUCTION_STATUS.md
+
+# --- ツール・実行時の一時ファイル ---
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+scripts/.last-e2e-state.json
+*.log
+.DS_Store

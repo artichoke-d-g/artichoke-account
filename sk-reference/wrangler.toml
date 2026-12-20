@@ -1,0 +1,20 @@
+# SK series reference adapter (deploy on SK's own Cloudflare account)
+name = "sk-series-adapter"
+main = "sk-series-reference.mjs"
+compatibility_date = "2026-10-06"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sk-series-adapter"
+database_id = "TO_BE_FILLED_BY_SK"
+
+[vars]
+FIREBASE_PROJECT_ID = "your-firebase-project-id"
+ALLOWED_ORIGINS = "https://sk.example.com"
+ARTICHOKE_SERIES_ID = "sk"
+FIREBASE_JWK_TIMEOUT_MS = "5000"
+
+# Secrets (wrangler secret put <NAME>):
+#   SERIES_AUTH_SECRET   -- same shared secret as registered on Artichoke central
+#   STORAGE_MASTER_KEY   -- >= 32 chars random / 32-byte base64url
+#   SERIES_SECRET_SK     -- optional per-series override of SERIES_AUTH_SECRET

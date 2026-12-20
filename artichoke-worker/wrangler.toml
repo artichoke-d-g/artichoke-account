@@ -1,0 +1,27 @@
+name = "artichoke-account"
+main = "src/index.js"
+compatibility_date = "2026-10-06"
+# Cloudflare account: Artichoke-DG
+# 公開リポジトリでは伏せています。デプロイ時に自分の Cloudflare account_id に置き換えてください。
+account_id = "<YOUR_CLOUDFLARE_ACCOUNT_ID>"
+preview_urls = false
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "artichoke-account"
+# `wrangler d1 create artichoke-account` で作成した D1 の database_id を設定（公開リポジトリでは伏せる）
+database_id = "<YOUR_D1_DATABASE_ID>"
+
+[vars]
+# Public RP settings (non-secret)
+RP_ID = "artichoke-d-g.github.io"
+ALLOWED_ORIGINS = "https://artichoke-d-g.github.io,https://search3958.github.io"
+ARTICHOKE_RETRY_DELAY_MS = "150"
+
+# Secrets (set with `wrangler secret put <NAME>` — never commit values):
+#   ADMIN_API_KEY        — Bearer token for /v1/admin/* (>= 32 chars)
+#   SERIES_AUTH_SECRET   — default HMAC secret shared with series servers (>= 32 chars)
+#   SERIES_SECRET_<ID>   — optional per-series override, e.g. SERIES_SECRET_SENTARO

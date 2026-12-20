@@ -1,0 +1,914 @@
+// Artichoke Account — central system Cloudflare Worker
+// Account: Artichoke-DG / D1 database: artichoke-account
+//
+// Design doc: 「Artichoke Account 設計及び思想」
+//  - login 6 steps (token pending until series verification, notify all other series before reply,
+//    AES-256-GCM encrypted token, client-held decrypt key never stored)
+//  - token lifetime max 3 days (72h), renewal every 24h on client request,
+//    old token invalid immediately, 30s retry grace only for retry of the same renewal request,
+//    retry issues another new token and invalidates the previous new token immediately
+//  - data access 4 steps with request_id deduplication
+//  - logout steps 0-4 (expired token => client-only completion)
+//  - cross-series sync: max 3 retries, degraded "own-series-only" notice,
+//    admin manual recovery flag => next client request returns token_reissue_required
+//  - passkey WebAuthn (register / authenticate), login modes password | passkey | both
+
+import {
+  ApiError, jsonResponse, randomBytes, bytesToBase64Url, base64UrlToBytes, bytesToHex,
+  sha256Hex, hmacSha256, timingSafeEqual, encoder, decoder,
+  aesGcmEncryptB64, aesGcmDecryptB64, safeJsonParse, genId, delay,
+  normalizeUserId, validateRequestId, isOriginAllowed, getAllowedOrigins, requireSecretValue,
+} from "./util.js";
+import { verifyRegistration, verifyAssertion, buildRegistrationOptions, buildAuthenticationOptions } from "./webauthn.js";
+import { LOGIN_HTML, LOGIN_JS, LOGOUT_HTML, LOGOUT_JS } from "./pages.js";
+
+export const TOKEN_TTL_MS = 3 * 24 * 60 * 60 * 1000; // 72h max
+export const RENEW_AFTER_MS = 24 * 60 * 60 * 1000;   // reissue at 24h after issuance
+export const RETRY_WINDOW_MS = 30 * 1000;            // 30s grace for renewal-request retry
+export const MAX_SYNC_RETRIES = 3;                   // up to 3 retries (4 attempts)
+export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const SERIES_FETCH_TIMEOUT_MS = 10 * 1000;
+
+const nowMs = () => Date.now();
+
+// ---------------------------------------------------------------------------
+// DB helpers
+// ---------------------------------------------------------------------------
+
+async function getToken(env, tokenId) {
+  if (typeof tokenId !== "string" || !tokenId) return null;
+  return env.DB.prepare("SELECT * FROM tokens WHERE token_id = ? LIMIT 1").bind(tokenId).first();
+}
+
+async function getSeries(env, seriesId) {
+  return env.DB.prepare("SELECT * FROM series WHERE series_id = ? LIMIT 1").bind(seriesId).first();
+}
+
+async function listSeries(env, { enabledOnly = true } = {}) {
+  const sql = enabledOnly ? "SELECT * FROM series WHERE enabled = 1 ORDER BY series_id" : "SELECT * FROM series ORDER BY series_id";
+  const res = await env.DB.prepare(sql).all();
+  return res.results || [];
+}
+
+async function audit(env, event, fields = {}) {
+  try {
+    await env.DB.prepare("INSERT INTO audit_log (event, user_id, token_id, detail, created_at) VALUES (?,?,?,?,?)")
+      .bind(event, fields.user_id || null, fields.token_id || null, fields.detail ? JSON.stringify(fields.detail) : null, nowMs())
+      .run();
+  } catch (e) {
+    console.error("[artichoke-account] audit_failed", e instanceof Error ? e.message : String(e));
+  }
+}
+
+function failedSeriesList(rec) {
+  return safeJsonParse(rec?.failed_series || "[]", []) || [];
+}
+
+// ---------------------------------------------------------------------------
+// Series server-to-server calls (HMAC authenticated, retry-aware)
+// ---------------------------------------------------------------------------
+
+function seriesSecret(env, series) {
+  if (series?.secret_env && typeof env[series.secret_env] === "string" && env[series.secret_env].length >= 32) {
+    return env[series.secret_env];
+  }
+  return requireSecretValue(env, "SERIES_AUTH_SECRET");
+}
+
+export async function signSeriesRequest(secret, timestamp, method, pathWithQuery, body) {
+  return bytesToHex(await hmacSha256(secret, `${timestamp}\n${method.toUpperCase()}\n${pathWithQuery}\n${body}`));
+}
+
+async function callSeriesOnce(env, series, method, path, payload) {
+  const secret = seriesSecret(env, series);
+  const body = payload === undefined ? "" : JSON.stringify(payload);
+  const timestamp = String(nowMs());
+  const signature = await signSeriesRequest(secret, timestamp, method, path, body);
+  const url = series.base_url.replace(/\/+$/, "") + path;
+  const fetchImpl = env.__fetch || fetch;
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("series_timeout")), Number(env.SERIES_FETCH_TIMEOUT_MS) || SERIES_FETCH_TIMEOUT_MS);
+    });
+    const res = await Promise.race([
+      fetchImpl(url, {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Artichoke-Timestamp": timestamp,
+          "X-Artichoke-Signature": signature,
+          "X-Artichoke-Series": "artichoke-account",
+        },
+        body: method === "GET" ? undefined : body,
+      }),
+      timeout,
+    ]);
+    const text = await res.text();
+    const json = safeJsonParse(text, null);
+    return { status: res.status, json, text };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function syncToSeries(env, series, path, payload, { tokenId, action, retries = MAX_SYNC_RETRIES }) {
+  const delayMs = Number(env.ARTICHOKE_RETRY_DELAY_MS ?? 150);
+  let attempts = 0;
+  let lastError = "";
+  let lastStatus = 0;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    attempts++;
+    try {
+      const res = await callSeriesOnce(env, series, "POST", path, payload);
+      lastStatus = res.status;
+      const ok = res.status >= 200 && res.status < 300 && res.json && res.json.ok !== false;
+      if (ok) {
+        await logSync(env, { tokenId, seriesId: series.series_id, action, attempts, ok: true, lastError: "" });
+        return { series_id: series.series_id, ok: true, attempts, status: res.status, body: res.json };
+      }
+      lastError = res.json?.error?.code ? `${res.json.error.code}:${res.status}` : `http_${res.status}`;
+    } catch (e) {
+      lastStatus = 0;
+      lastError = e instanceof Error ? e.message : String(e);
+    }
+    if (attempt < retries && delayMs > 0) await delay(delayMs);
+  }
+  await logSync(env, { tokenId, seriesId: series.series_id, action, attempts, ok: false, lastError });
+  return { series_id: series.series_id, ok: false, attempts, status: lastStatus, error: lastError };
+}
+
+async function logSync(env, { tokenId, seriesId, action, attempts, ok, lastError }) {
+  try {
+    await env.DB.prepare("INSERT INTO series_sync_log (token_id, series_id, action, attempts, ok, last_error, created_at) VALUES (?,?,?,?,?,?,?)")
+      .bind(tokenId || "", seriesId, action, attempts, ok ? 1 : 0, lastError || null, nowMs()).run();
+  } catch (e) {
+    console.error("[artichoke-account] sync_log_failed", e instanceof Error ? e.message : String(e));
+  }
+}
+
+async function syncToAllSeries(env, path, payload, { tokenId, action, retries = MAX_SYNC_RETRIES, seriesList = null } = {}) {
+  const list = seriesList || await listSeries(env, { enabledOnly: true });
+  const results = await Promise.all(list.map((series) => syncToSeries(env, series, path, payload, { tokenId, action, retries })));
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// Token encryption / decryption (client-held decrypt key is never stored)
+// ---------------------------------------------------------------------------
+
+async function keyCheckOf(decryptKeyB64) {
+  return sha256Hex("artichoke-key-check\0" + decryptKeyB64);
+}
+
+function tokenAad(tokenId) {
+  return "artichoke-token\0" + tokenId;
+}
+
+async function verifyDecryptKey(rec, decryptKeyB64) {
+  if (typeof decryptKeyB64 !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(decryptKeyB64)) {
+    throw new ApiError(401, "invalid_decrypt_key", "A valid decrypt_key is required.");
+  }
+  const check = await keyCheckOf(decryptKeyB64);
+  if (!rec.key_check || !timingSafeEqual(check, rec.key_check)) {
+    throw new ApiError(401, "invalid_decrypt_key", "decrypt_key does not match this token.");
+  }
+  const keyBytes = base64UrlToBytes(decryptKeyB64);
+  if (keyBytes.length !== 32) throw new ApiError(401, "invalid_decrypt_key", "decrypt_key must be 32 bytes.");
+  return keyBytes;
+}
+
+async function decryptTokenRecord(rec, decryptKeyB64) {
+  const keyBytes = await verifyDecryptKey(rec, decryptKeyB64);
+  if (!rec.token_ciphertext) throw new ApiError(401, "token_revoked", "Token material has been erased.");
+  let rawToken;
+  try {
+    rawToken = await aesGcmDecryptB64(keyBytes, rec.token_ciphertext, tokenAad(rec.token_id));
+  } catch {
+    throw new ApiError(401, "invalid_decrypt_key", "Stored token could not be decrypted with decrypt_key.");
+  }
+  if (!timingSafeEqual(await sha256Hex(rawToken), rec.token_hash)) {
+    throw new ApiError(500, "token_integrity_error", "Stored token integrity check failed.");
+  }
+  return rawToken;
+}
+
+function buildIssuedResponse(minted, extra = {}) {
+  const failed = minted.failed || [];
+  return {
+    ok: true,
+    token_id: minted.tokenId,
+    decrypt_key: minted.decryptKey,
+    series_id: minted.seriesId,
+    id: minted.userId,
+    login_mode: minted.loginMode || undefined,
+    issued_at: minted.issuedAt,
+    expires_at: minted.expiresAt,
+    renew_after: minted.renewAfter,
+    sync: {
+      status: minted.syncStatus,
+      failed_series: failed,
+      results: (minted.results || []).map((r) => ({ series_id: r.series_id, ok: r.ok, attempts: r.attempts })),
+    },
+    degraded: failed.length > 0,
+    limited_to_series: failed.length > 0 ? minted.seriesId : null,
+    ...extra,
+  };
+}
+
+// Create a brand-new token (key generated now, decrypt key returned by caller only),
+// sync its hash to ALL enabled series with retries, then activate it.
+async function mintAndSync(env, { id, seriesId, createdBy, loginMode }) {
+  const now = nowMs();
+  const tokenId = genId("tok");
+  const rawToken = "art1." + bytesToBase64Url(randomBytes(32));
+  const tokenHash = await sha256Hex(rawToken);
+  const keyBytes = randomBytes(32);
+  const decryptKey = bytesToBase64Url(keyBytes);
+  const keyCheck = await keyCheckOf(decryptKey);
+
+  await env.DB.prepare(
+    "INSERT INTO tokens (token_id,user_id,series_id,token_hash,token_ciphertext,key_check,issued_at,expires_at,renew_after,status,sync_status,failed_series,login_mode,created_by,created_at) VALUES (?,?,?,?,NULL,?,?,?,?,'pending','pending','[]',?,?,?)"
+  ).bind(tokenId, id, seriesId, tokenHash, keyCheck, now, now + TOKEN_TTL_MS, now + RENEW_AFTER_MS, loginMode || null, createdBy, now).run();
+
+  const results = await syncToAllSeries(env, "/v1/artichoke/store-token-hash", {
+    id, token_id: tokenId, token_hash: tokenHash, issued_at: now, expires_at: now + TOKEN_TTL_MS,
+  }, { tokenId, action: "store-token-hash" });
+  const failed = results.filter((r) => !r.ok).map((r) => r.series_id);
+  const syncStatus = failed.length ? "partial" : "full";
+  const ciphertext = await aesGcmEncryptB64(keyBytes, rawToken, tokenAad(tokenId));
+  await env.DB.prepare(
+    "UPDATE tokens SET token_ciphertext=?, status='active', sync_status=?, failed_series=?, last_synced_at=? WHERE token_id=?"
+  ).bind(ciphertext, syncStatus, JSON.stringify(failed), nowMs(), tokenId).run();
+
+  return {
+    tokenId, rawToken, tokenHash, decryptKey, userId: id, seriesId, loginMode: loginMode || null,
+    issuedAt: now, expiresAt: now + TOKEN_TTL_MS, renewAfter: now + RENEW_AFTER_MS, syncStatus, failed, results,
+  };
+}
+
+async function revokeTokenRow(env, tokenId, reason, when) {
+  await env.DB.prepare("UPDATE tokens SET status='revoked', revoked_at=?, revoke_reason=?, retry_until=NULL WHERE token_id=?")
+    .bind(when, reason, tokenId).run();
+}
+
+async function revokeHashOnSeries(env, rec, { action = "revoke" } = {}) {
+  const results = await syncToAllSeries(env, "/v1/artichoke/revoke", {
+    id: rec.user_id, token_id: rec.token_id, token_hash: rec.token_hash,
+  }, { tokenId: rec.token_id, action });
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// Credential / recovery checks
+// ---------------------------------------------------------------------------
+
+async function authTokenCredentials(env, { id, token_id, decrypt_key }, { decrypt = true } = {}) {
+  if (typeof token_id !== "string" || !token_id) throw new ApiError(400, "token_id_required", "token_id is required.");
+  const userId = normalizeUserId(id);
+  const rec = await getToken(env, token_id);
+  if (!rec || rec.user_id !== userId) throw new ApiError(401, "invalid_token", "Token is unknown.");
+  const now = nowMs();
+  if (rec.status === "revoked") throw new ApiError(401, "token_revoked", "Token has been revoked.");
+  if (rec.status === "rejected") throw new ApiError(401, "token_rejected", "Token was rejected.");
+  if (rec.status === "pending") throw new ApiError(409, "token_pending", "Token is pending verification.");
+  if (rec.status === "expired" || now >= rec.expires_at) {
+    if (rec.status !== "expired") {
+      await env.DB.prepare("UPDATE tokens SET status='expired' WHERE token_id=?").bind(rec.token_id).run();
+    }
+    throw new ApiError(401, "token_expired", "Token has expired.");
+  }
+  if (rec.status !== "active") throw new ApiError(401, "token_invalid", "Token is not active.");
+  const keyBytes = await verifyDecryptKey(rec, decrypt_key);
+  let rawToken = null;
+  if (decrypt) rawToken = await decryptTokenRecord(rec, decrypt_key);
+  return { rec, rawToken, keyBytes };
+}
+
+async function findRelevantRecoveryFlags(env, rec) {
+  const res = await env.DB.prepare("SELECT scope, target, reason FROM recovery_flags WHERE enabled = 1").all();
+  const flags = res.results || [];
+  const failed = failedSeriesList(rec);
+  return flags.filter((f) => f.scope === "global" || (f.scope === "token" && f.target === rec.token_id) || (f.scope === "series" && failed.includes(f.target)));
+}
+
+async function checkRecoveryAndExpiry(env, rec) {
+  if (rec.sync_status === "partial") {
+    const relevant = await findRelevantRecoveryFlags(env, rec);
+    if (relevant.length > 0) {
+      throw new ApiError(409, "token_reissue_required", "Administrator requested recovery: reissue the token to restore all series.", {
+        reissue: true, failed_series: failedSeriesList(rec),
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Login (6 steps) — modes: password | passkey | both
+// ---------------------------------------------------------------------------
+
+async function verifyPasskeyForLogin(env, { id, seriesId, passkey }) {
+  if (!passkey || typeof passkey !== "object") throw new ApiError(400, "passkey_required", "Passkey assertion is required.");
+  const { challenge_id, credentialId, authenticatorData, clientDataJSON, signature } = passkey;
+  if (typeof challenge_id !== "string" || typeof credentialId !== "string") throw new ApiError(400, "passkey_required", "Incomplete passkey assertion.");
+  const ch = await env.DB.prepare("SELECT * FROM webauthn_challenges WHERE challenge_id = ? LIMIT 1").bind(challenge_id).first();
+  if (!ch || ch.kind !== "authenticate" || ch.user_id !== id || ch.used) throw new ApiError(400, "challenge_invalid", "Passkey challenge is invalid or already used.");
+  if (ch.expires_at <= nowMs()) throw new ApiError(400, "challenge_expired", "Passkey challenge has expired.");
+  const pk = await env.DB.prepare("SELECT * FROM passkeys WHERE credential_id = ? LIMIT 1").bind(credentialId).first();
+  if (!pk || pk.user_id !== id) throw new ApiError(401, "passkey_unknown", "Passkey is not registered for this ID.");
+  if (seriesId && pk.series_id && pk.series_id !== seriesId) throw new ApiError(401, "passkey_unknown", "Passkey is registered to a different series.");
+  const result = await verifyAssertion({
+    env, expectedChallenge: ch.challenge, authenticatorData, clientDataJSON, signature,
+    publicKeyCose: pk.public_key_cose, algorithm: pk.algorithm, storedSignCount: pk.sign_count,
+  });
+  await env.DB.prepare("UPDATE webauthn_challenges SET used = 1 WHERE challenge_id = ?").bind(challenge_id).run();
+  await env.DB.prepare("UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?").bind(result.signCount, nowMs(), credentialId).run();
+  return { credentialId, userVerified: result.userVerified };
+}
+
+async function handleLogin(request, env) {
+  const body = await readJsonBody(request);
+  const seriesId = String(body.series_id || "");
+  const series = await getSeries(env, seriesId);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const id = normalizeUserId(body.id);
+  const mode = String(body.mode || "password");
+  if (!["password", "passkey", "both"].includes(mode)) throw new ApiError(400, "invalid_mode", "mode must be password, passkey or both.");
+
+  const password = typeof body.password === "string" ? body.password : null;
+  if ((mode === "password" || mode === "both") && (!password || password.length < 1)) {
+    throw new ApiError(400, "password_required", "password is required for this login mode.");
+  }
+  // Step 1 (continued): passkey assertion verification completes here, before any token is issued.
+  let passkeyProof = null;
+  if (mode === "passkey" || mode === "both") {
+    passkeyProof = await verifyPasskeyForLogin(env, { id, seriesId, passkey: body.passkey });
+  }
+
+  const now = nowMs();
+  const tokenId = genId("tok");
+  const rawToken = "art1." + bytesToBase64Url(randomBytes(32));
+  const tokenHash = await sha256Hex(rawToken);
+  const keyBytes = randomBytes(32);
+  const decryptKey = bytesToBase64Url(keyBytes);
+  const keyCheck = await keyCheckOf(decryptKey);
+
+  // Step 2: issue token + token_id as pending; token hash + login info go to the series server (pending until verified).
+  await env.DB.prepare(
+    "INSERT INTO tokens (token_id,user_id,series_id,token_hash,token_ciphertext,key_check,issued_at,expires_at,renew_after,status,sync_status,failed_series,login_mode,created_by,created_at) VALUES (?,?,?,?,NULL,?,?,?,?,'pending','pending','[]',?,?,?)"
+  ).bind(tokenId, id, seriesId, tokenHash, keyCheck, now, now + TOKEN_TTL_MS, now + RENEW_AFTER_MS, mode, "login", now).run();
+
+  const verifyPayload = {
+    id, mode, token_id: tokenId, token_hash: tokenHash, issued_at: now, expires_at: now + TOKEN_TTL_MS,
+  };
+  if (mode === "password" || mode === "both") verifyPayload.password = password;
+  if (passkeyProof) verifyPayload.passkey = { credential_id: passkeyProof.credentialId, verified: true };
+
+  // Step 3: owning series verifies login information.
+  let verifyRes;
+  try {
+    verifyRes = await callSeriesOnce(env, series, "POST", "/v1/artichoke/verify", verifyPayload);
+  } catch (e) {
+    await env.DB.prepare("UPDATE tokens SET status='rejected', revoke_reason=? WHERE token_id=?").bind("series_unavailable", tokenId).run();
+    throw new ApiError(502, "series_unavailable", "The series server could not be reached for verification.");
+  }
+  const verified = verifyRes.status >= 200 && verifyRes.status < 300 && verifyRes.json && verifyRes.json.ok !== false && verifyRes.json.verified === true;
+  if (!verified) {
+    await env.DB.prepare("UPDATE tokens SET status='rejected', revoke_reason=? WHERE token_id=?").bind("verification_failed", tokenId).run();
+    await audit(env, "login.rejected", { user_id: id, token_id: tokenId, detail: { series_id: seriesId, status: verifyRes.status } });
+    if (verifyRes.status === 401 || verifyRes.status === 403 || verifyRes.status === 400) {
+      throw new ApiError(401, "invalid_credentials", "ID or credentials are incorrect.");
+    }
+    throw new ApiError(502, "series_verification_error", "Series verification failed.");
+  }
+
+  // Step 4: notify ALL other series with the same token hash. The client gets nothing until this completes.
+  const others = (await listSeries(env, { enabledOnly: true })).filter((s) => s.series_id !== seriesId);
+  const results = await syncToAllSeries(env, "/v1/artichoke/store-token-hash", {
+    id, token_id: tokenId, token_hash: tokenHash, issued_at: now, expires_at: now + TOKEN_TTL_MS,
+  }, { tokenId, action: "store-token-hash", seriesList: others });
+  const failed = results.filter((r) => !r.ok).map((r) => r.series_id);
+  const syncStatus = failed.length ? "partial" : "full";
+
+  // Step 5: AES-256-GCM encrypt the token under the client-held key; response carries decrypt_key + token_id only.
+  const ciphertext = await aesGcmEncryptB64(keyBytes, rawToken, tokenAad(tokenId));
+  await env.DB.prepare(
+    "UPDATE tokens SET token_ciphertext=?, status='active', sync_status=?, failed_series=?, last_synced_at=? WHERE token_id=?"
+  ).bind(ciphertext, syncStatus, JSON.stringify(failed), nowMs(), tokenId).run();
+
+  // Step 6: encrypted token, token hash, token_id, expiry, status are stored. decrypt key is NOT stored anywhere.
+  await audit(env, "login.success", { user_id: id, token_id: tokenId, detail: { series_id: seriesId, mode, sync: syncStatus, failed } });
+
+  const minted = {
+    tokenId, decryptKey, userId: id, seriesId, loginMode: mode, issuedAt: now,
+    expiresAt: now + TOKEN_TTL_MS, renewAfter: now + RENEW_AFTER_MS, syncStatus, failed, results,
+  };
+  return jsonResponse(buildIssuedResponse(minted, { login_mode: mode }));
+}
+
+// ---------------------------------------------------------------------------
+// Token renewal (24h) with 30s retry window
+// ---------------------------------------------------------------------------
+
+async function handleRenew(request, env) {
+  const body = await readJsonBody(request);
+  const id = normalizeUserId(body.id);
+  const renewalRequestId = validateRequestId(body.renewal_request_id);
+  const rec = await getToken(env, body.token_id);
+  if (!rec || rec.user_id !== id) throw new ApiError(401, "invalid_token", "Token is unknown.");
+  const now = nowMs();
+
+  if (rec.status === "revoked") {
+    // Only a retry of the *same* renewal request, within 30 seconds, may still use the old token.
+    if (rec.revoke_reason === "renewed" && rec.renewal_request_id === renewalRequestId) {
+      if (!rec.retry_until || now > rec.retry_until) {
+        throw new ApiError(401, "renewal_retry_window_expired", "The 30-second renewal retry window has expired.");
+      }
+      await decryptTokenRecord(rec, body.decrypt_key);
+      const prevNewId = rec.superseded_by;
+      const minted = await mintAndSync(env, { id, seriesId: rec.series_id, createdBy: "renewal-retry", loginMode: rec.login_mode });
+      // The retry issues another new token and immediately invalidates the previously issued new token.
+      if (prevNewId) {
+        const prevRec = await getToken(env, prevNewId);
+        await revokeTokenRow(env, prevNewId, "superseded_by_retry", now);
+        if (prevRec) await revokeHashOnSeries(env, prevRec, { action: "revoke" });
+      }
+      await env.DB.prepare("UPDATE tokens SET superseded_by = ? WHERE token_id = ?").bind(minted.tokenId, rec.token_id).run();
+      await env.DB.prepare("UPDATE token_retries SET issued_token_id = ?, issued_count = issued_count + 1 WHERE old_token_id = ? AND renewal_request_id = ?")
+        .bind(minted.tokenId, rec.token_id, renewalRequestId).run();
+      await audit(env, "token.renew.retry", { user_id: id, token_id: minted.tokenId, detail: { old_token_id: rec.token_id, replaced_pending_token_id: prevNewId } });
+      return jsonResponse(buildIssuedResponse(minted, {
+        renewed: true, retried: true, previous_token_id: rec.token_id, replaced_pending_token_id: prevNewId,
+        retry_window_ms: Math.max(0, rec.retry_until - now),
+      }));
+    }
+    throw new ApiError(401, "token_revoked", "Token has been revoked.");
+  }
+  if (rec.status === "pending") throw new ApiError(409, "token_pending", "Token is pending verification.");
+  if (rec.status === "rejected") throw new ApiError(401, "token_rejected", "Token was rejected.");
+  if (rec.status === "expired" || now >= rec.expires_at) {
+    await env.DB.prepare("UPDATE tokens SET status='expired' WHERE token_id=?").bind(rec.token_id).run();
+    throw new ApiError(401, "token_expired", "Token has expired.");
+  }
+  if (rec.status !== "active") throw new ApiError(401, "token_invalid", "Token is not active.");
+  await verifyDecryptKey(rec, body.decrypt_key);
+  if (now < rec.renew_after) {
+    throw new ApiError(409, "renewal_not_due", "Token can be renewed only after 24 hours from issuance.", { renew_after: rec.renew_after });
+  }
+  await decryptTokenRecord(rec, body.decrypt_key);
+
+  const minted = await mintAndSync(env, { id, seriesId: rec.series_id, createdBy: "renewal", loginMode: rec.login_mode });
+  // Old token is invalidated immediately; it stays usable only for a retry of this same renewal request for 30 seconds.
+  await env.DB.prepare(
+    "UPDATE tokens SET status='revoked', revoked_at=?, revoke_reason='renewed', retry_until=?, superseded_by=?, renewal_request_id=? WHERE token_id=?"
+  ).bind(now, now + RETRY_WINDOW_MS, minted.tokenId, renewalRequestId, rec.token_id).run();
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO token_retries (old_token_id, renewal_request_id, issued_token_id, issued_count, created_at, expires_at) VALUES (?,?,?,?,?,?)"
+  ).bind(rec.token_id, renewalRequestId, minted.tokenId, 1, now, now + RETRY_WINDOW_MS).run();
+
+  // Ask every series to drop the old hash as well (best-effort; Artichoke itself refuses the old token regardless).
+  const oldHashResults = await revokeHashOnSeries(env, rec, { action: "revoke" });
+  await audit(env, "token.renew", { user_id: id, token_id: minted.tokenId, detail: { old_token_id: rec.token_id } });
+  return jsonResponse(buildIssuedResponse(minted, {
+    renewed: true, previous_token_id: rec.token_id, retry_window_ms: RETRY_WINDOW_MS,
+    old_token_revocation: oldHashResults.map((r) => ({ series_id: r.series_id, ok: r.ok })),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Token reissue (recovery after admin manual flag / degraded sync)
+// ---------------------------------------------------------------------------
+
+async function handleReissue(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const previousFailed = failedSeriesList(rec);
+  const minted = await mintAndSync(env, { id: rec.user_id, seriesId: rec.series_id, createdBy: "reissue", loginMode: rec.login_mode });
+  await env.DB.prepare("UPDATE tokens SET status='revoked', revoked_at=?, revoke_reason='reissued', superseded_by=?, retry_until=NULL WHERE token_id=?")
+    .bind(nowMs(), minted.tokenId, rec.token_id).run();
+  await revokeHashOnSeries(env, rec, { action: "revoke" });
+
+  let recoveryCompleted = false;
+  if (minted.failed.length === 0) {
+    recoveryCompleted = true;
+    const targets = Array.from(new Set([...previousFailed, rec.series_id, ...minted.results.map((r) => r.series_id)]));
+    const now = nowMs();
+    await env.DB.prepare("UPDATE recovery_flags SET enabled = 0, cleared_at = ? WHERE enabled = 1 AND scope = 'token' AND target = ?")
+      .bind(now, rec.token_id).run();
+    for (const target of targets) {
+      await env.DB.prepare("UPDATE recovery_flags SET enabled = 0, cleared_at = ? WHERE enabled = 1 AND scope = 'series' AND target = ?")
+        .bind(now, target).run();
+    }
+  }
+  await audit(env, "token.reissue", { user_id: rec.user_id, token_id: minted.tokenId, detail: { old_token_id: rec.token_id, recovery_completed: recoveryCompleted } });
+  return jsonResponse(buildIssuedResponse(minted, {
+    reissued: true, previous_token_id: rec.token_id, recovery_completed: recoveryCompleted,
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Data access (4 steps) with request_id deduplication
+// ---------------------------------------------------------------------------
+
+function normalizeDataRequest(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ApiError(400, "invalid_request", "request object is required.");
+  const method = String(raw.method || "GET").toUpperCase();
+  if (!["GET", "POST", "PUT", "DELETE"].includes(method)) throw new ApiError(400, "invalid_request", "Unsupported request method.");
+  const path = String(raw.path || "");
+  if (!/^\/[A-Za-z0-9._~\-/]*$/.test(path) || path.includes("..") || path.length > 200) throw new ApiError(400, "invalid_request", "Invalid request path.");
+  let query = null;
+  if (raw.query && typeof raw.query === "object" && !Array.isArray(raw.query)) {
+    query = {};
+    for (const [k, v] of Object.entries(raw.query)) query[String(k).slice(0, 80)] = String(v).slice(0, 500);
+  }
+  let reqBody = raw.body === undefined ? undefined : raw.body;
+  if (reqBody !== undefined && JSON.stringify(reqBody).length > 200_000) throw new ApiError(413, "request_too_large", "request body is too large.");
+  return { method, path, query, body: reqBody };
+}
+
+async function handleData(request, env) {
+  const body = await readJsonBody(request);
+  const requestId = validateRequestId(body.request_id);
+  const { rec, rawToken } = await authTokenCredentials(env, body);
+  await checkRecoveryAndExpiry(env, rec);
+
+  const failed = failedSeriesList(rec);
+  const partial = rec.sync_status === "partial";
+  const targetSeriesId = body.series_id ? String(body.series_id) : rec.series_id;
+  if (partial && failed.includes(targetSeriesId)) {
+    throw new ApiError(409, "series_sync_incomplete", "This series did not receive the token hash.", { failed_series: failed });
+  }
+  const series = await getSeries(env, targetSeriesId);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const dataRequest = normalizeDataRequest(body.request);
+
+  // request_id deduplication: a repeated request_id returns the stored result without calling the series again.
+  const dup = await env.DB.prepare("SELECT result_json FROM request_dedup WHERE token_id = ? AND request_id = ? LIMIT 1")
+    .bind(rec.token_id, requestId).first();
+  if (dup && dup.result_json) {
+    const headers = { "X-Artichoke-Replayed": "1" };
+    return jsonResponse(JSON.parse(dup.result_json), 200, headers);
+  }
+
+  // Step 2: decrypt token, pass ID, token, request_id and request to the series server.
+  const payload = { id: rec.user_id, token_id: rec.token_id, token: rawToken, request_id: requestId, request: dataRequest };
+  const delays = [0, Number(env.ARTICHOKE_RETRY_DELAY_MS ?? 150)];
+  let lastErr = null;
+  let res = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      res = await callSeriesOnce(env, series, "POST", "/v1/artichoke/data", payload);
+      if (res.status < 500) break; // deterministic 4xx => do not retry (dedup in series makes retries safe either way)
+      lastErr = new ApiError(502, "series_unavailable", `Series returned ${res.status}.`);
+    } catch (e) {
+      res = null;
+      lastErr = new ApiError(502, "series_unavailable", "Series server could not be reached.");
+    }
+    if (attempt < 2) await delay(delays[attempt + 1] ?? 0);
+  }
+  if (!res) {
+    await audit(env, "data.series_unavailable", { user_id: rec.user_id, token_id: rec.token_id, detail: { series_id: targetSeriesId } });
+    throw lastErr;
+  }
+
+  // Step 4: return the result to the client.
+  const ok = res.status >= 200 && res.status < 300 && res.json && res.json.ok !== false;
+  let clientBody;
+  let status = res.status;
+  if (ok) {
+    clientBody = {
+      ok: true, request_id: requestId, series_id: targetSeriesId, response: res.json,
+      degraded: partial, limited_to_series: partial ? rec.series_id : null,
+    };
+  } else {
+    const errCode = res.json?.error?.code || (res.status >= 500 ? "series_error" : "series_rejected");
+    status = res.status >= 400 && res.status < 600 ? res.status : 502;
+    clientBody = {
+      ok: false, request_id: requestId, series_id: targetSeriesId, error: { code: errCode, message: res.json?.error?.message || "Series request failed." },
+      response: res.json || null, degraded: partial, limited_to_series: partial ? rec.series_id : null,
+    };
+  }
+  if (res.status < 500) {
+    try {
+      await env.DB.prepare("INSERT OR REPLACE INTO request_dedup (token_id, request_id, result_json, created_at) VALUES (?,?,?,?)")
+        .bind(rec.token_id, requestId, JSON.stringify(clientBody), nowMs()).run();
+    } catch (e) {
+      console.error("[artichoke-account] dedup_store_failed", e instanceof Error ? e.message : String(e));
+    }
+  }
+  await audit(env, "data.request", { user_id: rec.user_id, token_id: rec.token_id, detail: { series_id: targetSeriesId, request_id: requestId, path: dataRequest.path, status } });
+  return jsonResponse(clientBody, status);
+}
+
+// ---------------------------------------------------------------------------
+// Logout (steps 0-4)
+// ---------------------------------------------------------------------------
+
+async function handleLogout(request, env) {
+  const body = await readJsonBody(request);
+  const id = normalizeUserId(body.id);
+  const rec = typeof body.token_id === "string" && body.token_id ? await getToken(env, body.token_id) : null;
+  if (!rec || rec.user_id !== id) {
+    // Unknown / already-purged token: nothing left on the server, client-only completion.
+    return jsonResponse({ ok: true, logged_out: true, already_invalid: true, client_only: true });
+  }
+  const now = nowMs();
+  if (rec.status === "revoked" || rec.status === "rejected" || rec.status === "expired" || now >= rec.expires_at) {
+    if (rec.status === "active" && now >= rec.expires_at) {
+      await env.DB.prepare("UPDATE tokens SET status='expired' WHERE token_id=?").bind(rec.token_id).run();
+    }
+    return jsonResponse({ ok: true, logged_out: true, already_invalid: true, client_only: true, reason: rec.status === "revoked" ? rec.revoke_reason : rec.status });
+  }
+  // Step 1: authenticate with ID, token_id and decrypt_key.
+  const rawToken = await decryptTokenRecord(rec, body.decrypt_key);
+  if (!timingSafeEqual(await sha256Hex(rawToken), rec.token_hash)) throw new ApiError(500, "token_integrity_error", "Stored token integrity check failed.");
+
+  // Step 2: send ID + token hash to ALL series to revoke.
+  const results = await revokeHashOnSeries(env, rec, { action: "revoke" });
+
+  // Step 3: after confirming results, delete/invalidate on the Artichoke side as well (ciphertext erased).
+  await env.DB.prepare("UPDATE tokens SET status='revoked', revoked_at=?, revoke_reason='logout', token_ciphertext=NULL, retry_until=NULL WHERE token_id=?")
+    .bind(now, rec.token_id).run();
+  await audit(env, "logout", { user_id: id, token_id: rec.token_id, detail: { series: results.map((r) => ({ series_id: r.series_id, ok: r.ok })) } });
+
+  // Step 4: notify the client of completion.
+  const allOk = results.every((r) => r.ok);
+  return jsonResponse({
+    ok: true, logged_out: true, already_invalid: false, client_only: false,
+    all_series_revoked: allOk,
+    series_results: results.map((r) => ({ series_id: r.series_id, ok: r.ok, attempts: r.attempts })),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Passkey endpoints
+// ---------------------------------------------------------------------------
+
+async function handlePasskeyAuthOptions(request, env) {
+  const body = await readJsonBody(request);
+  const seriesId = String(body.series_id || "");
+  const series = await getSeries(env, seriesId);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const id = normalizeUserId(body.id);
+  const pks = await env.DB.prepare("SELECT credential_id FROM passkeys WHERE user_id = ? ORDER BY created_at").bind(id).all();
+  const challengeId = genId("chl");
+  const challenge = bytesToBase64Url(randomBytes(32));
+  const now = nowMs();
+  await env.DB.prepare("INSERT INTO webauthn_challenges (challenge_id, challenge, kind, user_id, series_id, expires_at, used, created_at) VALUES (?,?,?,?,?,?,0,?)")
+    .bind(challengeId, challenge, "authenticate", id, seriesId, now + CHALLENGE_TTL_MS, now).run();
+  const credentialIds = (pks.results || []).map((r) => r.credential_id);
+  return jsonResponse({ ok: true, challenge_id: challengeId, options: buildAuthenticationOptions({ env, challenge, credentialIds }) });
+}
+
+async function handlePasskeyRegisterOptions(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const pks = await env.DB.prepare("SELECT credential_id FROM passkeys WHERE user_id = ? ORDER BY created_at").bind(rec.user_id).all();
+  const challengeId = genId("chl");
+  const challenge = bytesToBase64Url(randomBytes(32));
+  const now = nowMs();
+  await env.DB.prepare("INSERT INTO webauthn_challenges (challenge_id, challenge, kind, user_id, series_id, expires_at, used, created_at) VALUES (?,?,?,?,?,?,0,?)")
+    .bind(challengeId, challenge, "register", rec.user_id, rec.series_id, now + CHALLENGE_TTL_MS, now).run();
+  const existing = (pks.results || []).map((r) => r.credential_id);
+  return jsonResponse({ ok: true, challenge_id: challengeId, options: buildRegistrationOptions({ env, challenge, userId: rec.user_id, existingCredentialIds: existing }) });
+}
+
+async function handlePasskeyRegister(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const { challenge_id, credential } = body;
+  if (typeof challenge_id !== "string" || !credential || !credential.response) throw new ApiError(400, "invalid_credential", "Passkey credential is required.");
+  const ch = await env.DB.prepare("SELECT * FROM webauthn_challenges WHERE challenge_id = ? LIMIT 1").bind(challenge_id).first();
+  if (!ch || ch.kind !== "register" || ch.user_id !== rec.user_id || ch.used) throw new ApiError(400, "challenge_invalid", "Registration challenge is invalid or already used.");
+  if (ch.expires_at <= nowMs()) throw new ApiError(400, "challenge_expired", "Registration challenge has expired.");
+  const verified = await verifyRegistration({
+    env, expectedChallenge: ch.challenge,
+    attestationObject: credential.response.attestationObject,
+    clientDataJSON: credential.response.clientDataJSON,
+  });
+  const exists = await env.DB.prepare("SELECT credential_id FROM passkeys WHERE credential_id = ? LIMIT 1").bind(verified.credentialId).first();
+  if (exists) throw new ApiError(409, "credential_exists", "Passkey is already registered.");
+  const transports = Array.isArray(credential.response.transports) ? JSON.stringify(credential.response.transports.slice(0, 4)) : null;
+  const label = typeof body.label === "string" ? body.label.slice(0, 80) : null;
+  await env.DB.prepare(
+    "INSERT INTO passkeys (credential_id, user_id, series_id, public_key_cose, algorithm, sign_count, fmt, aaguid, transports, label, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+  ).bind(verified.credentialId, rec.user_id, rec.series_id, verified.publicKeyCose, verified.algorithm, verified.signCount, verified.fmt, verified.aaguid, transports, label, nowMs()).run();
+  await env.DB.prepare("UPDATE webauthn_challenges SET used = 1 WHERE challenge_id = ?").bind(challenge_id).run();
+  await audit(env, "passkey.registered", { user_id: rec.user_id, token_id: rec.token_id, detail: { credential_id: verified.credentialId, algorithm: verified.algorithm } });
+  return jsonResponse({ ok: true, credential_id: verified.credentialId, algorithm: verified.algorithm }, 201);
+}
+
+async function handlePasskeyList(request, env) {
+  const body = await readJsonBody(request);
+  const { rec } = await authTokenCredentials(env, body);
+  const res = await env.DB.prepare("SELECT credential_id, algorithm, label, created_at, last_used_at, sign_count FROM passkeys WHERE user_id = ? ORDER BY created_at").bind(rec.user_id).all();
+  return jsonResponse({ ok: true, passkeys: res.results || [] });
+}
+
+// ---------------------------------------------------------------------------
+// Admin API (manual recovery flags, series registry)
+// ---------------------------------------------------------------------------
+
+function requireAdmin(request, env) {
+  const secret = env.ADMIN_API_KEY;
+  if (typeof secret !== "string" || secret.length < 16) throw new ApiError(503, "admin_unavailable", "ADMIN_API_KEY is not configured.");
+  const header = request.headers.get("Authorization") || "";
+  if (!header.startsWith("Bearer ") || !timingSafeEqual(header.slice(7).trim(), secret)) {
+    throw new ApiError(401, "admin_unauthorized", "Admin authorization required.");
+  }
+}
+
+async function handleAdminSeriesUpsert(request, env) {
+  requireAdmin(request, env);
+  const body = await readJsonBody(request);
+  const seriesId = String(body.series_id || "");
+  if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(seriesId)) throw new ApiError(400, "invalid_series_id", "series_id must be 2-32 chars [a-z0-9_-].");
+  const name = String(body.name || seriesId).slice(0, 80);
+  let baseUrl;
+  try { baseUrl = new URL(String(body.base_url || "")).origin + new URL(String(body.base_url)).pathname.replace(/\/+$/, ""); } catch { throw new ApiError(400, "invalid_base_url", "base_url must be a valid URL."); }
+  if (!/^https:\/\//.test(baseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)/.test(baseUrl)) throw new ApiError(400, "invalid_base_url", "base_url must use HTTPS.");
+  const secretEnv = typeof body.secret_env === "string" && /^[A-Z0-9_]{2,64}$/.test(body.secret_env) ? body.secret_env : null;
+  const enabled = body.enabled === false || body.enabled === 0 ? 0 : 1;
+  const now = nowMs();
+  await env.DB.prepare(
+    "INSERT INTO series (series_id, name, base_url, secret_env, enabled, created_at, updated_at) VALUES (?,?,?,?,?,?,?) " +
+    "ON CONFLICT(series_id) DO UPDATE SET name=excluded.name, base_url=excluded.base_url, secret_env=excluded.secret_env, enabled=excluded.enabled, updated_at=excluded.updated_at"
+  ).bind(seriesId, name, baseUrl, secretEnv, enabled, now, now).run();
+  return jsonResponse({ ok: true, series: { series_id: seriesId, name, base_url: baseUrl, secret_env: secretEnv, enabled: !!enabled } }, 201);
+}
+
+async function handleAdminSeriesList(request, env) {
+  requireAdmin(request, env);
+  const rows = await listSeries(env, { enabledOnly: false });
+  return jsonResponse({ ok: true, series: rows });
+}
+
+async function handleAdminRecovery(request, env) {
+  requireAdmin(request, env);
+  const body = await readJsonBody(request);
+  const scope = String(body.scope || "");
+  if (!["global", "series", "token"].includes(scope)) throw new ApiError(400, "invalid_scope", "scope must be global, series or token.");
+  const target = scope === "global" ? "*" : String(body.target || "");
+  if (!target) throw new ApiError(400, "invalid_target", "target is required.");
+  const enabled = body.enabled === false ? 0 : 1;
+  const now = nowMs();
+  await env.DB.prepare(
+    "INSERT INTO recovery_flags (scope, target, enabled, reason, set_by, created_at, cleared_at) VALUES (?,?,?,?,?,?,?) " +
+    "ON CONFLICT(scope, target) DO UPDATE SET enabled=excluded.enabled, reason=excluded.reason, set_by=excluded.set_by, created_at=excluded.created_at, cleared_at=excluded.cleared_at"
+  ).bind(scope, target, enabled, typeof body.reason === "string" ? body.reason.slice(0, 200) : null, "admin-api", now, enabled ? null : now).run();
+  await audit(env, "admin.recovery_flag", { detail: { scope, target, enabled: !!enabled } });
+  return jsonResponse({ ok: true, flag: { scope, target, enabled: !!enabled } });
+}
+
+async function handleAdminRecoveryList(request, env) {
+  requireAdmin(request, env);
+  const res = await env.DB.prepare("SELECT scope, target, enabled, reason, set_by, created_at, cleared_at FROM recovery_flags ORDER BY created_at DESC").all();
+  return jsonResponse({ ok: true, flags: res.results || [] });
+}
+
+async function handleAdminTokenInfo(request, env, tokenId) {
+  requireAdmin(request, env);
+  const rec = await getToken(env, decodeURIComponent(tokenId));
+  if (!rec) throw new ApiError(404, "token_not_found", "Token not found.");
+  const { token_ciphertext, key_check, ...info } = rec;
+  return jsonResponse({ ok: true, token: { ...info, failed_series: failedSeriesList(rec), has_ciphertext: !!token_ciphertext } });
+}
+
+// ---------------------------------------------------------------------------
+// Routing / entry
+// ---------------------------------------------------------------------------
+
+async function readJsonBody(request) {
+  const contentType = request.headers.get("Content-Type") || "";
+  if (request.method === "GET" || request.method === "HEAD") return {};
+  const text = await request.text();
+  if (text.length > 400_000) throw new ApiError(413, "request_too_large", "Request body is too large.");
+  if (!text) return {};
+  if (!contentType.toLowerCase().includes("application/json")) throw new ApiError(415, "json_required", "application/json is required.");
+  let body;
+  try { body = JSON.parse(text); } catch { throw new ApiError(400, "invalid_json", "Invalid JSON."); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "invalid_body", "A JSON object is required.");
+  return body;
+}
+
+function escapeHtmlAttr(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// The Worker-hosted login page only talks to its own origin (/v1/auth/*), so its CSP allows
+// connect-src 'self' while everything else stays locked down like the logout page.
+function renderLoginHtml(env) {
+  return LOGIN_HTML.replace("__ALLOWED_ORIGINS__", escapeHtmlAttr(getAllowedOrigins(env).join(" ")));
+}
+
+function cspFor(env, { connect = false } = {}) {
+  const origins = getAllowedOrigins(env).join(" ");
+  return `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'none'; connect-src ${connect ? "'self'" : "'none'"}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' ${origins}`;
+}
+
+function htmlResponse(html, env, { connect = false, extraHeaders = {} } = {}) {
+  const headers = new Headers({
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": cspFor(env, { connect }),
+    ...extraHeaders,
+  });
+  return new Response(html, { status: 200, headers });
+}
+
+function jsResponse(js) {
+  return new Response(js, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/javascript; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+function withCors(response, request, env) {
+  const origin = request.headers.get("Origin");
+  if (origin && isOriginAllowed(env, origin)) {
+    response.headers.set("Access-Control-Allow-Origin", origin);
+    response.headers.append("Vary", "Origin");
+    response.headers.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Artichoke-Requested-With");
+    response.headers.set("Access-Control-Max-Age", "600");
+  }
+  return response;
+}
+
+async function route(request, env, ctx) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = request.method.toUpperCase();
+
+  if (method === "GET" && (path === "/login" || path === "/ui/login")) return htmlResponse(renderLoginHtml(env), env, { connect: true });
+  if (method === "GET" && path === "/login.js") return jsResponse(LOGIN_JS);
+  if (method === "GET" && (path === "/logout.html" || path === "/logout")) return htmlResponse(LOGOUT_HTML, env);
+  if (method === "GET" && path === "/logout.js") return jsResponse(LOGOUT_JS);
+  if (method === "GET" && path === "/health") {
+    return jsonResponse({
+      ok: !!(env.DB && env.ADMIN_API_KEY && env.SERIES_AUTH_SECRET),
+      service: "artichoke-account",
+      version: env.APP_VERSION || "1.0.0",
+      bindings: { db: !!env.DB },
+      secretsConfigured: {
+        adminApiKey: typeof env.ADMIN_API_KEY === "string" && env.ADMIN_API_KEY.length >= 16,
+        seriesAuthSecret: typeof env.SERIES_AUTH_SECRET === "string" && env.SERIES_AUTH_SECRET.length >= 32,
+      },
+    });
+  }
+  if (!env.DB) throw new Error("D1 binding DB is missing.");
+
+  if (method === "POST" && path === "/v1/auth/login") return handleLogin(request, env);
+  if (method === "POST" && path === "/v1/auth/logout") return handleLogout(request, env);
+  if (method === "POST" && path === "/v1/token/renew") return handleRenew(request, env);
+  if (method === "POST" && path === "/v1/token/reissue") return handleReissue(request, env);
+  if (method === "POST" && path === "/v1/data") return handleData(request, env, ctx);
+
+  if (method === "POST" && path === "/v1/auth/passkey/options") return handlePasskeyAuthOptions(request, env);
+  if (method === "POST" && path === "/v1/passkeys/register/options") return handlePasskeyRegisterOptions(request, env);
+  if (method === "POST" && path === "/v1/passkeys/register") return handlePasskeyRegister(request, env);
+  if (method === "POST" && path === "/v1/passkeys/list") return handlePasskeyList(request, env);
+
+  if (method === "POST" && path === "/v1/admin/series") return handleAdminSeriesUpsert(request, env);
+  if (method === "GET" && path === "/v1/admin/series") return handleAdminSeriesList(request, env);
+  if (method === "POST" && path === "/v1/admin/recovery") return handleAdminRecovery(request, env);
+  if (method === "GET" && path === "/v1/admin/recovery") return handleAdminRecoveryList(request, env);
+  if (method === "GET" && path.startsWith("/v1/admin/tokens/")) return handleAdminTokenInfo(request, env, path.slice("/v1/admin/tokens/".length));
+
+  throw new ApiError(404, "not_found", "Endpoint not found.");
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const origin = request.headers.get("Origin");
+    try {
+      if (request.method === "OPTIONS") {
+        const res = new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+        return withCors(res, request, env);
+      }
+      const url = new URL(request.url);
+      const path = url.pathname.replace(/\/+$/, "") || "/";
+      const isStatic = path === "/login" || path === "/ui/login" || path === "/login.js" || path === "/logout" || path === "/logout.html" || path === "/logout.js" || path === "/health";
+      if (!isStatic && origin && !isOriginAllowed(env, origin)) {
+        return jsonResponse({ ok: false, error: { code: "origin_not_allowed", message: "Origin is not allowed." } }, 403);
+      }
+      const response = await route(request, env, ctx);
+      return isStatic ? response : withCors(response, request, env);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        const res = jsonResponse({ ok: false, error: { code: error.code, message: error.message, ...(error.details || {}) } }, error.status);
+        return withCors(res, request, env);
+      }
+      console.error("[artichoke-account] request_failed", error instanceof Error ? error.stack || error.message : String(error));
+      const res = jsonResponse({ ok: false, error: { code: "internal_error", message: "Internal server error." } }, 500);
+      return withCors(res, request, env);
+    }
+  },
+};

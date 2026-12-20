@@ -1,0 +1,238 @@
+import test, { before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { setupWorld, SHARED_SECRET, SENTARO_ORIGIN } from "./helpers/harness.mjs";
+import { hmacHex, sha256Hex, randomBytes, bytesToBase64Url } from "../artichoke-worker/src/util.js";
+
+let w;
+let seq = 0;
+const rid = (p) => `${p}-${String(++seq).padStart(6, "0")}`;
+const BASE_TIME = Date.UTC(2026, 11, 20, 0, 0, 0);
+
+before(async () => {
+  w = await setupWorld();
+  await w.bootstrap({ accounts: ["alice", "bob", "migrator", "legacyuser"] });
+});
+after(async () => { await w.stop(); });
+beforeEach(() => { w.setNow(BASE_TIME); });
+
+async function signedSentaro(path, payload, { secret = SHARED_SECRET, ts = w.clock.now, sigOverride } = {}) {
+  const body = JSON.stringify(payload);
+  const tsStr = String(ts);
+  const sig = sigOverride ?? await hmacHex(secret, `${tsStr}\nPOST\n${path}\n${body}`);
+  return w.sentaro({ path, body, headers: { "X-Artichoke-Timestamp": tsStr, "X-Artichoke-Signature": sig } });
+}
+
+function newTokenPair() {
+  const rawToken = "art1." + bytesToBase64Url(randomBytes(32));
+  const tokenId = "tok" + bytesToBase64Url(randomBytes(9)).replace(/[-_]/g, "x");
+  return { rawToken, tokenId };
+}
+
+async function storeToken(id, { rawToken, tokenId }, expiresIn = 3 * 24 * 60 * 60 * 1000) {
+  const tokenHash = await sha256Hex(rawToken);
+  const res = await signedSentaro("/v1/artichoke/store-token-hash", { id, token_id: tokenId, token_hash: tokenHash, issued_at: w.clock.now, expires_at: w.clock.now + expiresIn });
+  assert.equal(res.status, 200, res.text);
+  return { tokenHash };
+}
+
+async function seriesData(id, pair, requestId, request, { tokenOverride } = {}) {
+  return signedSentaro("/v1/artichoke/data", { id, token_id: pair.tokenId, token: tokenOverride ?? pair.rawToken, request_id: requestId, request });
+}
+
+test("Artichoke extension endpoints require a valid HMAC signature and fresh timestamp", async () => {
+  const noHeaders = await w.sentaro({ path: "/v1/artichoke/store-token-hash", body: { id: "alice" } });
+  assert.equal(noHeaders.status, 401);
+  assert.equal(noHeaders.json.error.code, "series_auth_required");
+
+  const badSig = await signedSentaro("/v1/artichoke/store-token-hash", { id: "alice" }, { secret: "W".repeat(48) });
+  assert.equal(badSig.status, 401);
+  assert.equal(badSig.json.error.code, "series_auth_invalid");
+
+  const stale = await signedSentaro("/v1/artichoke/store-token-hash", { id: "alice" }, { ts: w.clock.now - 10 * 60 * 1000 });
+  assert.equal(stale.status, 401);
+  assert.equal(stale.json.error.code, "series_auth_expired");
+
+  // Tampered body invalidates the signature.
+  const body = JSON.stringify({ id: "alice", token_id: "x", token_hash: "a".repeat(64) });
+  const ts = String(w.clock.now);
+  const sigForOther = await hmacHex(SHARED_SECRET, `${ts}\nPOST\n/v1/artichoke/store-token-hash\n${body}`);
+  const tampered = await w.sentaro({ path: "/v1/artichoke/store-token-hash", body: body.replace("alice", "bobby"), headers: { "X-Artichoke-Timestamp": ts, "X-Artichoke-Signature": sigForOther } });
+  assert.equal(tampered.status, 401);
+  assert.equal(tampered.json.error.code, "series_auth_invalid");
+
+  // Existing 0F8 routes are not intercepted by the extension hook.
+  const health = await w.sentaro({ method: "GET", path: "/health" });
+  assert.equal(health.json.service, "sentaro-0f8-accounts");
+});
+
+test("token store / pending->active / revoke / expiry / hash validation in the series", async () => {
+  const pair = newTokenPair();
+  const { tokenHash } = await storeToken("alice", pair);
+  const row = await w.sentaroDb.prepare("SELECT * FROM artichoke_tokens WHERE token_id = ?").bind(pair.tokenId).first();
+  assert.equal(row.status, "active");
+  assert.equal(row.token_hash, tokenHash);
+  assert.equal(row.user_id, "alice");
+  assert.equal(row.series_id, "sentaro");
+
+  // Wrong raw token rejected.
+  const wrongToken = await seriesData("alice", pair, rid("wrongtok"), { method: "GET", path: "/v1/storage/list" }, { tokenOverride: pair.rawToken + "x" });
+  assert.equal(wrongToken.status, 401);
+  assert.equal(wrongToken.json.error.code, "token_invalid");
+
+  // Pending token is unusable.
+  const pendingPair = newTokenPair();
+  await w.sentaroDb.prepare("INSERT INTO artichoke_tokens (token_id, user_id, series_id, token_hash, issued_at, expires_at, status, created_at) VALUES (?,?,?,?,?,?,'pending',?)")
+    .bind(pendingPair.tokenId, "alice", "sentaro", await sha256Hex(pendingPair.rawToken), w.clock.now, w.clock.now + 100000, w.clock.now).run();
+  const pendingData = await seriesData("alice", pendingPair, rid("pending"), { method: "GET", path: "/v1/storage/list" });
+  assert.equal(pendingData.status, 401);
+  assert.equal(pendingData.json.error.code, "token_invalid");
+
+  // Revoke makes the token unusable.
+  const revoke = await signedSentaro("/v1/artichoke/revoke", { id: "alice", token_id: pair.tokenId, token_hash: tokenHash });
+  assert.equal(revoke.status, 200);
+  assert.equal(revoke.json.revoked, 1);
+  const afterRevoke = await seriesData("alice", pair, rid("revoked"), { method: "GET", path: "/v1/storage/list" });
+  assert.equal(afterRevoke.status, 401);
+  assert.equal(afterRevoke.json.error.code, "token_revoked");
+  // A revoked token cannot be revived by storing its hash again.
+  const revive = await signedSentaro("/v1/artichoke/store-token-hash", { id: "alice", token_id: pair.tokenId, token_hash: tokenHash, issued_at: w.clock.now, expires_at: w.clock.now + 100000 });
+  assert.equal(revive.status, 409);
+  assert.equal(revive.json.error.code, "token_revoked");
+
+  // Expiry enforced.
+  const expPair = newTokenPair();
+  await storeToken("alice", expPair, 1000);
+  w.advance(2000);
+  const expired = await seriesData("alice", expPair, rid("expired"), { method: "GET", path: "/v1/storage/list" });
+  assert.equal(expired.status, 401);
+  assert.equal(expired.json.error.code, "token_expired");
+});
+
+test("new storage: path plaintext in DB, value AES-256-GCM ciphertext, decrypt on use, path bound via AAD, request_id dedup", async () => {
+  const pair = newTokenPair();
+  await storeToken("alice", pair);
+
+  const put = await seriesData("alice", pair, rid("put"), { method: "PUT", path: "/v1/storage/put", body: { path: "dir/sub/key.txt", value: "top-secret-value-xyz" } });
+  assert.equal(put.status, 200, put.text);
+  assert.equal(put.json.data.ok, true);
+  assert.equal(put.json.data.stored, true);
+
+  const row = await w.sentaroDb.prepare("SELECT * FROM artichoke_storage WHERE user_id = ? AND path = ?").bind("alice", "dir/sub/key.txt").first();
+  assert.equal(row.path, "dir/sub/key.txt", "path stored as plaintext");
+  assert.ok(row.value_ciphertext.startsWith("v1."));
+  assert.ok(!JSON.stringify(row).includes("top-secret-value-xyz"), "plaintext value must not be in DB");
+  assert.ok(!row.value_ciphertext.includes(Buffer.from("top-secret-value-xyz").toString("base64")));
+
+  const get = await seriesData("alice", pair, rid("get"), { method: "GET", path: "/v1/storage/get", query: { path: "dir/sub/key.txt" } });
+  assert.equal(get.json.data.ok, true);
+  assert.equal(get.json.data.value, "top-secret-value-xyz");
+
+  // Ciphertext is authenticated against user_id + path (AAD): moving it to another path breaks decryption.
+  await w.sentaroDb.prepare("UPDATE artichoke_storage SET path = 'dir/sub/moved.txt' WHERE user_id = ? AND path = ?").bind("alice", "dir/sub/key.txt").run();
+  const moved = await seriesData("alice", pair, rid("moved"), { method: "GET", path: "/v1/storage/get", body: { path: "dir/sub/moved.txt" } });
+  assert.equal(moved.status, 500);
+  assert.equal(moved.json.error.code, "stored_value_decrypt_failed");
+  // Other user's storage is isolated (same path, different AAD and user filter).
+  const otherUser = await seriesData("bob", pair, rid("other"), { method: "GET", path: "/v1/storage/get", body: { path: "dir/sub/moved.txt" } });
+  assert.equal(otherUser.status, 401); // token belongs to alice, not bob
+
+  // request_id dedup at the series: replaying the same request_id returns the stored result and does not re-execute.
+  const dedupRequestId = rid("dedup");
+  const p1 = await seriesData("alice", pair, dedupRequestId, { method: "PUT", path: "/v1/storage/put", body: { path: "dedup/f.txt", value: "first" } });
+  assert.equal(p1.status, 200);
+  const p2 = await seriesData("alice", pair, dedupRequestId, { method: "PUT", path: "/v1/storage/put", body: { path: "dedup/f.txt", value: "second" } });
+  assert.equal(p2.status, 200);
+  assert.deepEqual(p2.json, p1.json, "duplicate request_id returns the original stored response");
+  const actual = await seriesData("alice", pair, rid("dedup-read"), { method: "GET", path: "/v1/storage/get", body: { path: "dedup/f.txt" } });
+  assert.equal(actual.json.data.value, "first", "second request did not overwrite the value");
+  const dedupRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_request_dedup WHERE request_id = ?").bind(p1.json.request_id).first();
+  assert.equal(dedupRow.status, "done");
+
+  // Delete + list.
+  const list = await seriesData("alice", pair, rid("list"), { method: "GET", path: "/v1/storage/list", body: { prefix: "dedup/" } });
+  assert.deepEqual(list.json.data.items.map((i) => i.path), ["dedup/f.txt"]);
+  const del = await seriesData("alice", pair, rid("del"), { method: "DELETE", path: "/v1/storage/delete", body: { path: "dedup/f.txt" } });
+  assert.equal(del.json.data.deleted, true);
+});
+
+test("migration: decrypts all existing 0F8 encrypted domains and returns them, mirrors into new storage, leaves accounts row untouched", async () => {
+  // 1) Write legacy-style encrypted domain data using the EXISTING 0F8 API (untouched code path).
+  const oldLogin = await w.sentaro({ path: "/v1/auth/login", body: { id: "migrator", password: "password123" }, origin: SENTARO_ORIGIN });
+  assert.equal(oldLogin.status, 200, oldLogin.text);
+  const oldCreds = oldLogin.json;
+  const existingPut = await w.sentaro({
+    path: "/v1/data", method: "PUT", origin: SENTARO_ORIGIN,
+    headers: { Authorization: `Bearer ${oldCreds.token}`, "X-OF8-Signature": oldCreds.signature, "X-OF8-Data-Access-Key": oldCreds.dataAccessKey },
+    body: { data: { v: 1, items: { "k1": "legacy-value-1", "k2": "legacy-value-2" } } },
+  });
+  assert.equal(existingPut.status, 200, existingPut.text);
+  const accountsBefore = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("migrator").first();
+  assert.ok(accountsBefore.data.includes(SENTARO_ORIGIN));
+  assert.ok(!accountsBefore.data.includes("legacy-value-1"), "legacy data is encrypted at rest");
+
+  // 2) Migration is invoked through Artichoke data access with the user's password.
+  const creds = { ...(await w.login("migrator")).json, id: "migrator" };
+  const mig = await w.artichoke({
+    path: "/v1/data",
+    body: {
+      id: "migrator", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: rid("migrate"),
+      request: { method: "POST", path: "/v1/migrate", body: { password: "password123" } },
+    },
+  });
+  assert.equal(mig.status, 200, mig.text);
+  const envelope = mig.json.response;
+  assert.equal(envelope.status, 200);
+  const result = envelope.data;
+  assert.equal(result.ok, true);
+  assert.equal(result.migrated, true);
+  assert.equal(result.domains_count, 1);
+  assert.deepEqual(result.domains[SENTARO_ORIGIN], { v: 1, items: { k1: "legacy-value-1", k2: "legacy-value-2" } });
+  assert.deepEqual(result.skipped_legacy_keys, []);
+  assert.deepEqual(result.new_storage.copied_paths, [`domains/${SENTARO_ORIGIN}`]);
+
+  // 3) Mirrored into the new storage (path plaintext, value encrypted) and retrievable decrypted.
+  const storedRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_storage WHERE user_id = ? AND path = ?").bind("migrator", `domains/${SENTARO_ORIGIN}`).first();
+  assert.ok(storedRow);
+  assert.ok(storedRow.value_ciphertext.startsWith("v1."));
+  assert.ok(!storedRow.value_ciphertext.includes("legacy-value-1"));
+  const readBack = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "migrator", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: rid("migread"), request: { method: "GET", path: "/v1/storage/get", body: { path: `domains/${SENTARO_ORIGIN}` } } },
+  });
+  assert.equal(JSON.parse(readBack.json.response.data.value).items.k2, "legacy-value-2");
+
+  // 4) Migration state recorded; original accounts row is byte-for-byte unchanged.
+  const migRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_migrations WHERE user_id = ?").bind("migrator").first();
+  assert.equal(migRow.domains_count, 1);
+  const accountsAfter = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("migrator").first();
+  assert.equal(accountsAfter.data, accountsBefore.data);
+  assert.equal(accountsAfter.pw_hash1, accountsBefore.pw_hash1);
+  assert.equal(accountsAfter.pw_hash2, accountsBefore.pw_hash2);
+
+  // 5) Existing 0F8 data endpoint still decrypts the untouched legacy data.
+  const existingGet = await w.sentaro({
+    path: "/v1/data", method: "GET", origin: SENTARO_ORIGIN,
+    headers: { Authorization: `Bearer ${oldCreds.token}`, "X-OF8-Signature": oldCreds.signature, "X-OF8-Data-Access-Key": oldCreds.dataAccessKey },
+  });
+  assert.equal(existingGet.status, 200, existingGet.text);
+  assert.deepEqual(existingGet.json.data, { v: 1, items: { k1: "legacy-value-1", k2: "legacy-value-2" } });
+
+  // 6) Wrong password is refused; legacy hash-keyed entries are reported as skipped (not silently dropped).
+  const wrongPw = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "migrator", token_id: creds.token_id, decrypt_key: creds.decrypt_key, request_id: rid("migwrong"), request: { method: "POST", path: "/v1/migrate", body: { password: "not-the-password" } } },
+  });
+  assert.equal(wrongPw.json.response.status, 401);
+  assert.equal(wrongPw.json.response.data.error.code, "invalid_password");
+
+  const legacyKey = "legacy:" + "a".repeat(64);
+  await w.sentaroDb.prepare("UPDATE accounts SET data = ? WHERE id = ?").bind(JSON.stringify({ v: 2, domains: { [legacyKey]: "\u0100\u0101\u0102" } }), "legacyuser").run();
+  const legacyCreds = { ...(await w.login("legacyuser")).json, id: "legacyuser" };
+  const legacyMig = await w.artichoke({
+    path: "/v1/data",
+    body: { id: "legacyuser", token_id: legacyCreds.token_id, decrypt_key: legacyCreds.decrypt_key, request_id: rid("miglegacy"), request: { method: "POST", path: "/v1/migrate", body: { password: "password123" } } },
+  });
+  assert.equal(legacyMig.json.response.status, 200);
+  assert.deepEqual(legacyMig.json.response.data.skipped_legacy_keys, [legacyKey]);
+  assert.equal(legacyMig.json.response.data.domains_count, 0);
+});

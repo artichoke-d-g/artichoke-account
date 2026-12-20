@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Artichoke Account — ログアウト</title>
+<style>
+  :root { color-scheme: light dark; --brand: #00BBBB; --ink: #141C24; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f5f7f9; color: var(--ink); }
+  @media (prefers-color-scheme: dark) { body { background: #141C24; color: #f5f7f9; } main { background: #1c2733; } }
+  main { width: min(92vw, 360px); background: #fff; border-radius: 16px; padding: 24px; box-shadow: 0 8px 30px rgba(0,0,0,.12); }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { font-size: 14px; line-height: 1.6; margin: 0 0 12px; }
+  #requester { font-family: ui-monospace, monospace; font-size: 12px; color: var(--brand); word-break: break-all; }
+  .row { display: flex; gap: 8px; margin-top: 20px; }
+  button { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #c9d2dc; background: transparent; color: inherit; font-size: 14px; cursor: pointer; }
+  button.primary { background: var(--brand); border-color: var(--brand); color: #04262a; font-weight: 600; }
+  #status { font-size: 12px; margin-top: 12px; min-height: 1em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Artichoke Account</h1>
+  <p>この端末をログアウトしますか？ すべての系列サービスからこのトークンが無効になります。</p>
+  <p>要求元: <span id="requester">(確認中…)</span></p>
+  <div class="row">
+    <button id="cancel" type="button">キャンセル</button>
+    <button id="confirm" class="primary" type="button">ログアウト</button>
+  </div>
+  <p id="status" role="status"></p>
+</main>
+<script src="/logout.js"></script>
+</body>
+</html>

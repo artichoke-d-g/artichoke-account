@@ -1,0 +1,9 @@
+{
+  "name": "artichoke-account",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build:patched-worker": "node sentaro-0f8-extension/build-patched-worker.mjs"
+  }
+}

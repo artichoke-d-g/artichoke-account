@@ -1,0 +1,20 @@
+# Deploy config for the patched sentaro-0f8-accounts worker (Artichoke extension enabled).
+# Existing production worker: sentaro-0f8-accounts (compatibility_date 2026-10-06, binding DB).
+# Existing secrets (keep unchanged): ACCOUNT_MASTER_SECRET, DOMAIN_INDEX_SECRET,
+#   TOKEN_PBKDF2_PEPPER, TOKEN_SIGNING_SECRET
+# NEW secrets to add before deploying:
+#   wrangler secret put SERIES_AUTH_SECRET   -- same value as Artichoke central SERIES_AUTH_SECRET
+#   wrangler secret put STORAGE_MASTER_KEY   -- 32-byte base64url or >=32-char random string
+name = "sentaro-0f8-accounts"
+main = "dist/worker.patched.mjs"
+compatibility_date = "2026-10-06"
+# 公開リポジトリでは伏せています。デプロイ時に自分の Cloudflare account_id に置き換えてください。
+account_id = "<YOUR_CLOUDFLARE_ACCOUNT_ID>"
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sentaro-0f8-accounts"
+database_id = "<YOUR_D1_DATABASE_ID>"
+
+# Keep auto-deploy off for the first manual promotion; workers.dev trigger stays as is.
