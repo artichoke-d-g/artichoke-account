@@ -23,6 +23,7 @@ class App {
     UI.hide("viewSecurity")
     UI.hide("viewPrivacy")
     UI.hide("passkeyList")
+    UI.hide("usageProgress")
     UI.set("gateStatus", "")
     UI.set("passkeyStatus", "")
     UI.set("securityStatus", "")
@@ -395,11 +396,24 @@ class App {
     }
     var m = App.kvOf(lines)
     if (m["name"] != null) UI.set("profileName", m["name"])
+    if (m["usageLead"] != null) UI.set("usageCardText", m["usageLead"])
     if (m["usageSummary"] != null) UI.set("usageSummary", m["usageSummary"])
     if (m["usageDetail"] != null) UI.set("usageDetail", m["usageDetail"])
-    if (m["usageChars"] != null) {
-      var n = Num.fromString(m["usageChars"])
-      if (n != null) UI.set("usageValue", n)
+    // 上限がある系列（Sentaro）だけ進捗バーを出す。SK のような上限なし（limitChars null）や
+    // 使用量を取得できない場合はバーを隠し、文言だけで使用量を伝える。
+    if (m["usageHasLimit"] == "1") {
+      var maxText = m["usageMax"]
+      if (maxText != null) {
+        var mx = Num.fromString(maxText)
+        if (mx != null && mx > 0) DOM.setAttr("usageProgress", "max", mx)
+      }
+      if (m["usageChars"] != null) {
+        var n = Num.fromString(m["usageChars"])
+        if (n != null) UI.set("usageValue", n)
+      }
+      UI.show("usageProgress")
+    } else {
+      UI.hide("usageProgress")
     }
     UI.set("usageStatus", "")
   }
@@ -603,6 +617,10 @@ class App {
 
   openPolicies() {
     Location.open("https://search3958.github.io/policies/", true)
+  }
+
+  openPoliciesSk() {
+    Location.open("https://sk-hub.jp/policies/", true)
   }
 
   // ------------------------------------------------------------------

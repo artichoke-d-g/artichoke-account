@@ -157,3 +157,15 @@ CREATE TABLE IF NOT EXISTS sso_handoff_codes (
   used_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_sso_handoff_session ON sso_handoff_codes(sso_session_id);
+
+-- Single-use nonces for POST /v1/sso/bootstrap series grants (SK adapter → central SSO cookie).
+-- The grant itself is never stored; only its nonce is consumed once (PRIMARY KEY) and swept after
+-- expiry. used_at is the moment the grant was redeemed. expires_at is epoch milliseconds.
+CREATE TABLE IF NOT EXISTS sso_bootstrap_nonces (
+  nonce TEXT PRIMARY KEY NOT NULL,
+  series_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_sso_bootstrap_expires ON sso_bootstrap_nonces(expires_at);

@@ -18,7 +18,7 @@ database_id = "<YOUR_D1_DATABASE_ID>"
 [vars]
 # Public RP settings (non-secret)
 RP_ID = "artichoke-d-g.github.io"
-ALLOWED_ORIGINS = "https://artichoke-d-g.github.io,https://search3958.github.io"
+ALLOWED_ORIGINS = "https://artichoke-d-g.github.io,https://search3958.github.io,https://artichoke.sk-hub.jp,https://sk-hub.jp,https://account.sk-hub.jp"
 ARTICHOKE_RETRY_DELAY_MS = "150"
 
 # Secrets (set with `wrangler secret put <NAME>` — never commit values):

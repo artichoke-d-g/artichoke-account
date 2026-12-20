@@ -156,32 +156,75 @@ function formatBytes(value) {
   return `${bytes} B`;
 }
 
-// One line per field for Wren: display name + Sentaro usage (characters vs. the 200,000-character
-// limit from the Sentaro 0F8 worker, actual bytes, domains and items).
-function accountInfoLines(account, usage) {
-  const u = usage && typeof usage === "object" ? usage : {};
+// One line per field for Wren: display name + storage usage. The limit depends on the series:
+//  - Sentaro caps accounts.data at 200,000 characters (limitChars 200000 -> progress bar + %).
+//  - SK has no total cap (limitChars null -> "上限なし（1項目 100,000 文字まで）", no progress bar).
+//  - When the series does not implement /v1/artichoke/account/usage, usage is null and the card
+//    shows a short notice instead of failing.
+function accountInfoLines(account, usage, seriesIdRaw) {
+  const seriesId = typeof seriesIdRaw === "string" ? seriesIdRaw.trim() : "";
+  const seriesName = seriesId === "sentaro" ? "Sentaro" : seriesId === "sk" ? "SK" : (seriesId || "系列");
   const name = account && typeof account.name === "string" && account.name ? account.name : "";
+  const hasUsage = !!usage && typeof usage === "object" && !Array.isArray(usage);
+  if (!hasUsage) {
+    return [
+      line("name", name),
+      line("series", seriesId),
+      line("usageAvailable", "0"),
+      line("usageHasLimit", "0"),
+      line("usageChars", 0),
+      line("usageMax", ""),
+      line("usageLead", `${seriesName} に保存しているデータの使用量を取得できませんでした。`),
+      line("usageSummary", "使用量の情報を取得できませんでした。"),
+      line("usageDetail", ""),
+    ];
+  }
+  const u = usage;
   const usedChars = Number(u.usedChars) || 0;
-  const limitChars = Number(u.limitChars ?? (u.limits && u.limits.maxDataChars)) || 0;
+  const rawLimit = u.limitChars !== undefined && u.limitChars !== null ? u.limitChars : (u.limits && u.limits.maxDataChars);
+  const limitNum = Number(rawLimit);
+  const limitChars = rawLimit !== undefined && rawLimit !== null && Number.isFinite(limitNum) && limitNum > 0 ? limitNum : null;
+  const rawLimitBytes = u.limitBytes !== undefined && u.limitBytes !== null ? u.limitBytes : u.limitChars;
+  const limitBytesNum = Number(rawLimitBytes);
+  const limitBytes = rawLimitBytes !== undefined && rawLimitBytes !== null && Number.isFinite(limitBytesNum) && limitBytesNum > 0 ? limitBytesNum : null;
   const usedBytes = Number(u.usedBytes) || 0;
-  const limitBytes = Number(u.limitBytes ?? u.limitChars) || 0;
   const domains = Number(u.domains) || 0;
   const items = Number(u.items) || 0;
-  let percent = Number(u.percent);
-  if (!Number.isFinite(percent)) percent = limitChars > 0 ? Math.min(100, (usedChars / limitChars) * 100) : 0;
-  percent = Math.max(0, Math.min(100, percent));
-  const percentText = String(Math.round(percent * 10) / 10);
-  const summary = `使用量 ${formatNumber(usedChars)} 文字 / 上限 ${formatNumber(limitChars)} 文字（${percentText}%）`;
-  const detail = `約 ${formatBytes(usedBytes)} ・ ドメイン ${formatNumber(domains)} 件 ・ 項目 ${formatNumber(items)} 件`;
+  const perItemNum = Number(u.limits && u.limits.maxStorageValueChars);
+  const perItemChars = Number.isFinite(perItemNum) && perItemNum > 0 ? perItemNum : 100000;
+  let percentText = "";
+  let summary;
+  let lead;
+  if (limitChars !== null) {
+    let percent = Number(u.percent);
+    if (!Number.isFinite(percent)) percent = Math.min(100, (usedChars / limitChars) * 100);
+    percent = Math.max(0, Math.min(100, percent));
+    percentText = String(Math.round(percent * 10) / 10);
+    summary = `使用量 ${formatNumber(usedChars)} 文字 / 上限 ${formatNumber(limitChars)} 文字（${percentText}%）`;
+    lead = `${seriesName} に保存しているデータの使用量と上限です。`;
+  } else {
+    summary = `使用量 ${formatNumber(usedChars)} 文字 / 上限なし（1項目 ${formatNumber(perItemChars)} 文字まで）`;
+    lead = `${seriesName} に保存しているデータの使用量です。合計の上限はありません。`;
+  }
+  const detailParts = [`約 ${formatBytes(usedBytes)}`];
+  //「ドメイン」は Sentaro の 0F8 データ構造の区切り。上限なしの系列（SK のフラットな保存領域）では出さない。
+  if (limitChars !== null && u.domains !== undefined && u.domains !== null) detailParts.push(`ドメイン ${formatNumber(domains)} 件`);
+  if (u.items !== undefined && u.items !== null) detailParts.push(`項目 ${formatNumber(items)} 件`);
+  const detail = detailParts.join(" ・ ");
   return [
     line("name", name),
+    line("series", seriesId),
+    line("usageAvailable", "1"),
+    line("usageHasLimit", limitChars !== null ? "1" : "0"),
     line("usageChars", usedChars),
-    line("usageLimitChars", limitChars),
+    line("usageLimitChars", limitChars !== null ? limitChars : ""),
+    line("usageMax", limitChars !== null ? limitChars : ""),
     line("usageBytes", usedBytes),
-    line("usageLimitBytes", limitBytes),
+    line("usageLimitBytes", limitBytes !== null ? limitBytes : ""),
     line("usageDomains", domains),
     line("usageItems", items),
     line("usagePercent", percentText),
+    line("usageLead", lead),
     line("usageSummary", summary),
     line("usageDetail", detail),
   ];
@@ -193,7 +236,8 @@ async function opAccountInfo() {
   if (!client.isLoggedIn()) return authFailure();
   try {
     const res = await client.getAccountInfo();
-    return okLines(accountInfoLines((res && res.account) || {}, (res && res.usage) || {}));
+    const seriesId = res && typeof res.series_id === "string" ? res.series_id : "";
+    return okLines(accountInfoLines((res && res.account) || {}, res ? res.usage : null, seriesId));
   } catch (err) {
     if (isAuthFailure(err)) return authFailure();
     if (err && (err.code === "series_unavailable" || err.code === "series_error" || err.code === "request_timeout" || err.name === "TypeError")) {
@@ -661,6 +705,32 @@ function placeCommonFooter() {
   if (!commonFooterEl) return;
   const content = activeWindowContent();
   if (content && commonFooterEl.parentElement !== content) content.appendChild(commonFooterEl);
+  ensureFooterPolicyLinks(commonFooterEl);
+}
+
+// フッターに両系列の規約リンクを添える（Artichoke 名義の規約ページはまだないため、
+// 利用する系列の規約に従う旨と、Sentaro・SK それぞれの既存ページへのリンクを 1 行で置く）。
+const POLICY_LINKS = [
+  { label: "Sentaro 利用規約・個人情報処理政策", href: "https://search3958.github.io/policies/" },
+  { label: "SK 利用規約・プライバシーポリシー", href: "https://sk-hub.jp/policies/" },
+];
+function ensureFooterPolicyLinks(footer) {
+  if (!footer || footer.querySelector(".acct-footer-policies")) return;
+  const note = document.createElement("div");
+  note.className = "acct-footer-policies";
+  const intro = document.createElement("span");
+  intro.textContent = "Artichoke Account は各系列の規約に従います: ";
+  note.appendChild(intro);
+  POLICY_LINKS.forEach((item, index) => {
+    if (index > 0) note.appendChild(document.createTextNode(" / "));
+    const a = document.createElement("a");
+    a.href = item.href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = item.label;
+    note.appendChild(a);
+  });
+  footer.appendChild(note);
 }
 
 // 共通 headerv2.js の「Account」リンクは Artichoke トップ（root）を指しているままなので、
