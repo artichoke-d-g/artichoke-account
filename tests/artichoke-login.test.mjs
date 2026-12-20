@@ -414,6 +414,12 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
     // Registration tab: ID, password, password confirmation, validation that does not flag fields before input
     assert.match(page.text, /id="register-password"[^>]*minlength="8"[^>]*maxlength="128"[^>]*autocomplete="new-password"[^>]*required/);
     assert.match(page.text, /id="register-password-confirm"[^>]*minlength="8"[^>]*maxlength="128"[^>]*autocomplete="new-password"[^>]*required/);
+    // ID inputs share the API's 1-64 character rule (sk_ shadow IDs are wider than 20 characters).
+    assert.match(page.text, /<input id="id"[^>]*maxlength="64"[^>]*required>/);
+    assert.match(page.text, /<input id="register-id"[^>]*maxlength="64"[^>]*required>/);
+    assert.ok(!/maxlength="20"/.test(page.text), "ID inputs must not keep maxlength=20");
+    assert.match(page.text, /ID は 64 文字以内、パスワードは 8 文字以上で入力してください。/);
+    assert.ok(!page.text.includes("20 文字"), "the login page must not mention a 20-character limit");
     assert.match(page.text, /input:user-invalid\s*\{[^}]*border-color/);
     assert.match(page.text, /<a href="https:\/\/search3958\.github\.io\/policies\/">/);
     // Only external script (strict CSP); no inline handlers or inline script blocks.
@@ -441,6 +447,10 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
   assert.match(js.text, /textContent/);
   assert.match(js.text, /initialize|setTab\(params\.get\("tab"\)/);
   assert.match(js.text, /register-password-confirm/);
+  assert.match(js.text, /id\.length > 64/);
+  assert.match(js.text, /ID は 64 文字以内で入力してください。/);
+  assert.ok(!/id\.length > 20\b/.test(js.text), "login.js must not keep the 20-character ID check");
+  assert.ok(!js.text.includes("20 文字"), "login.js must not mention a 20-character limit");
   // Hidden series: only a valid ?series=... from the opening app is passed through; otherwise
   // series_id is omitted so the Worker auto-detects the series.
   assert.match(js.text, /params\.get\("series"\)/);

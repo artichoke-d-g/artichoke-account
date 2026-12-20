@@ -106,7 +106,7 @@ export const LOGIN_HTML = `<!doctype html>
       </div>
       <div class="account-field">
         <label for="id">ID</label>
-        <input id="id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required>
+        <input id="id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required>
       </div>
       <div class="account-field" id="password-field">
         <label for="password">パスワード</label>
@@ -123,7 +123,7 @@ export const LOGIN_HTML = `<!doctype html>
     <form id="register-form" class="account-form account-hidden" novalidate>
       <div class="account-field">
         <label for="register-id">ID</label>
-        <input id="register-id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required>
+        <input id="register-id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required>
       </div>
       <div class="account-field">
         <label for="register-password">パスワード</label>
@@ -133,7 +133,7 @@ export const LOGIN_HTML = `<!doctype html>
         <label for="register-password-confirm">パスワード（確認）</label>
         <input id="register-password-confirm" name="password-confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
       </div>
-      <p class="hint" id="register-hint">ID は 20 文字以内、パスワードは 8 文字以上で入力してください。</p>
+      <p class="hint" id="register-hint">ID は 64 文字以内、パスワードは 8 文字以上で入力してください。</p>
       <div class="actions">
         <button id="register-cancel" type="button" class="btn ghost">キャンセル</button>
         <button id="register-submit" type="submit" class="btn primary">アカウントを作成</button>
@@ -517,7 +517,7 @@ export const LOGIN_JS = `(function () {
     var password = registerPasswordInput.value || "";
     var confirm = registerConfirmInput.value || "";
     if (!id) { setStatus(registerStatusEl, "ID を入力してください。", "error"); registerIdInput.focus(); return; }
-    if (id.length > 20) { setStatus(registerStatusEl, "ID は 20 文字以内で入力してください。", "error"); registerIdInput.focus(); return; }
+    if (id.length > 64) { setStatus(registerStatusEl, "ID は 64 文字以内で入力してください。", "error"); registerIdInput.focus(); return; }
     if (!/^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/.test(id)) { setStatus(registerStatusEl, "ID に使えない文字が含まれています。", "error"); registerIdInput.focus(); return; }
     if (Array.from(password).length < 8) { setStatus(registerStatusEl, "パスワードは 8 文字以上で入力してください。", "error"); registerPasswordInput.focus(); return; }
     if (Array.from(password).length > 128) { setStatus(registerStatusEl, "パスワードは 128 文字以内で入力してください。", "error"); registerPasswordInput.focus(); return; }

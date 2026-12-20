@@ -365,7 +365,7 @@
     var password = registerPasswordInput.value || "";
     var confirm = registerConfirmInput.value || "";
     if (!id) { setStatus(registerStatusEl, "ID を入力してください。", "error"); registerIdInput.focus(); return; }
-    if (id.length > 20) { setStatus(registerStatusEl, "ID は 20 文字以内で入力してください。", "error"); registerIdInput.focus(); return; }
+    if (id.length > 64) { setStatus(registerStatusEl, "ID は 64 文字以内で入力してください。", "error"); registerIdInput.focus(); return; }
     if (!/^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/.test(id)) { setStatus(registerStatusEl, "ID に使えない文字が含まれています。", "error"); registerIdInput.focus(); return; }
     if (Array.from(password).length < 8) { setStatus(registerStatusEl, "パスワードは 8 文字以上で入力してください。", "error"); registerPasswordInput.focus(); return; }
     if (Array.from(password).length > 128) { setStatus(registerStatusEl, "パスワードは 128 文字以内で入力してください。", "error"); registerPasswordInput.focus(); return; }
