@@ -466,3 +466,56 @@ test("SDK: cross-origin host page sends its own origin (not the API origin) to l
   assert.equal(logoutOut.cancelled, true);
   assert.equal(loggedIn.isLoggedIn(), true, "cancel must keep credentials");
 });
+
+test("SDK: register() creates an account via /v1/auth/register, saves credentials, stores data; loginWithUI tab=register", async () => {
+  const client = makeClient();
+  assert.equal(client.isLoggedIn(), false);
+  const res = await client.register({ id: "sdknew", password: "sdkpassword1" });
+  assert.equal(res.ok, true);
+  assert.equal(res.registered, true);
+  assert.equal(res.series_id, "sentaro");
+  assert.equal(client.isLoggedIn(), true);
+  const creds = client.loadCredentials();
+  assert.equal(creds.id, "sdknew");
+  assert.match(creds.decrypt_key, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(creds.token_id, res.token_id);
+
+  const put = await client.request({ method: "PUT", path: "/v1/storage/put", body: { path: "sdk/registered.txt", value: "hello-register" } });
+  assert.equal(put.ok, true, JSON.stringify(put));
+  const got = await client.request({ method: "GET", path: "/v1/storage/get", body: { path: "sdk/registered.txt" } });
+  assert.equal(got.response.data.value, "hello-register");
+
+  await assert.rejects(() => makeClient().register({ id: "x", password: "short" }), (err) => err.code === "invalid_password");
+  await assert.rejects(() => makeClient().register({ id: "", password: "sdkpassword1" }), (err) => err.code === "invalid_id");
+  await assert.rejects(() => makeClient().register({ id: "sdknew", password: "sdkpassword1" }), (err) => err.code === "id_exists");
+
+  // loginWithUI({ tab: "register" }) opens the login screen on the 新規作成 tab.
+  const win = {
+    listeners: {},
+    document: {},
+    addEventListener(type, fn) { (win.listeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { win.listeners[type] = (win.listeners[type] || []).filter((f) => f !== fn); },
+    popups: [],
+    open(url) { const p = { url, closed: false, close() { this.closed = true; } }; win.popups.push(p); return p; },
+    dispatch(event) { for (const fn of [...(win.listeners.message || [])]) fn(event); },
+  };
+  const c2 = makeClient({ windowRef: win });
+  const pending = c2.loginWithUI({ mode: "popup", loginMode: "password", tab: "register" });
+  await new Promise((r) => setTimeout(r, 5));
+  const popup = win.popups.at(-1);
+  const url = new URL(popup.url);
+  assert.equal(url.pathname, "/login");
+  assert.equal(url.searchParams.get("tab"), "register");
+  assert.equal(url.searchParams.get("mode"), "password");
+  win.dispatch({ origin: "https://artichoke.example", source: popup, data: { source: "artichoke-login", type: "artichoke-login-cancelled", nonce: url.searchParams.get("nonce") } });
+  const cancelled = await pending;
+  assert.equal(cancelled.cancelled, true);
+  await assert.rejects(() => c2.loginWithUI({ tab: "nope" }), (err) => err.code === "invalid_tab");
+  // Default tab stays "login" (no tab query parameter) for backward compatibility.
+  const pending2 = c2.loginWithUI({ mode: "popup" });
+  await new Promise((r) => setTimeout(r, 5));
+  const popup2 = win.popups.at(-1);
+  assert.equal(new URL(popup2.url).searchParams.get("tab"), null);
+  win.dispatch({ origin: "https://artichoke.example", source: popup2, data: { source: "artichoke-login", type: "artichoke-login-cancelled", nonce: new URL(popup2.url).searchParams.get("nonce") } });
+  await pending2;
+});

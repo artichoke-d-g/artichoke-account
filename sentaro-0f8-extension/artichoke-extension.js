@@ -105,6 +105,22 @@ export function createArtichokeExtension() {
     return timingSafeEqual(digest, parsed.digest);
   }
 
+  // Same hash format as the existing 0F8 worker: v1$pbkdf2-sha256$<iterations>$<salt_b64url>$<digest_b64url>
+  // (pw_hash1 uses 12000 iterations, pw_hash2 uses 8000 — both must verify for a login to succeed).
+  async function createPasswordHash(password, iterations) {
+    const salt = new Uint8Array(32);
+    crypto.getRandomValues(salt);
+    const digest = await derivePbkdf2(password, salt, iterations, "SHA-256");
+    return `v1$pbkdf2-sha256$${iterations}$${bytesToBase64Url(salt)}$${bytesToBase64Url(digest)}`;
+  }
+
+  function validateNewPassword(password) {
+    if (typeof password !== "string") throw new ExtError(400, "invalid_password", "Password is required.");
+    const length = [...password].length;
+    if (length < 8 || length > 128) throw new ExtError(400, "invalid_password", "Password must be 8-128 characters.");
+    return password;
+  }
+
   // Same derivation as the existing 0F8 worker: PBKDF2-SHA512(password + "\0" + id, salt=SHA256("0f8-data-access-v2\0"+id), 12000)
   async function deriveDataAccessKey(password, id) {
     const salt = await sha256Bytes(`0f8-data-access-v2\0${id}`);
@@ -294,6 +310,33 @@ export function createArtichokeExtension() {
         storageMasterKey: typeof env?.STORAGE_MASTER_KEY === "string" && env.STORAGE_MASTER_KEY.length >= 32,
       },
     });
+  }
+
+  // Creates a brand-new 0F8 account (existing `accounts` table, existing hash format, existing defaults).
+  // Only reachable through the HMAC-authenticated server-to-server channel (/v1/artichoke/register).
+  async function handleRegister(env, body) {
+    const id = normalizeUserId(body.id);
+    const password = validateNewPassword(body.password);
+    const existing = await env.DB.prepare("SELECT id FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+    if (existing) throw new ExtError(409, "id_exists", "This ID is already registered.");
+    const [pwHash1, pwHash2] = await Promise.all([
+      createPasswordHash(password, 12000),
+      createPasswordHash(password, 8000),
+    ]);
+    const rawName = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
+    const name = rawName || id;
+    const accountInfo = JSON.stringify({ v: 1, name, iconMimeType: null });
+    try {
+      await env.DB.prepare(
+        "INSERT INTO accounts (id, icon, pw_hash1, pw_hash2, token, data, account_info) VALUES (?, NULL, ?, ?, '[]', ?, ?)"
+      ).bind(id, pwHash1, pwHash2, '{"v":2,"domains":{}}', accountInfo).run();
+    } catch (error) {
+      // Concurrent registration for the same ID: PRIMARY KEY constraint.
+      const again = await env.DB.prepare("SELECT id FROM accounts WHERE id = ? LIMIT 1").bind(id).first();
+      if (again) throw new ExtError(409, "id_exists", "This ID is already registered.");
+      throw error;
+    }
+    return jsonResponse({ ok: true, registered: true, user: { id, name } }, 201);
   }
 
   async function handleVerify(env, body) {
@@ -578,6 +621,7 @@ export function createArtichokeExtension() {
 
       switch (path) {
         case "/v1/artichoke/verify": return await handleVerify(env, body);
+        case "/v1/artichoke/register": return await handleRegister(env, body);
         case "/v1/artichoke/store-token-hash": return await handleStoreTokenHash(env, body);
         case "/v1/artichoke/data": return await handleData(env, body);
         case "/v1/artichoke/revoke": return await handleRevoke(env, body);

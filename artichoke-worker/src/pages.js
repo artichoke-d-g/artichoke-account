@@ -14,68 +14,149 @@ export const LOGIN_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Artichoke Account — ログイン</title>
+<title>Artichoke Account</title>
+<meta name="robots" content="noindex, nofollow">
 <style>
-  :root { color-scheme: light dark; --brand: #00BBBB; --brand-ink: #04262a; --ink: #141C24; --muted: #5b6875; --card: rgba(255,255,255,.72); --border: rgba(20,28,36,.10); --field: rgba(255,255,255,.80); --track: rgba(20,28,36,.06); }
+  :root { color-scheme: light; --brand: #00BBBB; --brand-hover: #00A6A6; --brand-ink: #04262a; --ink: #202124; --muted: #5f6368; --line: #dadce0; --surface: #ffffff; --page: #f8f8f9; --danger: #d93025; --success: #188038; }
   * { box-sizing: border-box; }
-  html, body { min-height: 100%; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; color: var(--ink); background: radial-gradient(120% 90% at 12% 8%, rgba(0,187,187,.20), transparent 55%), radial-gradient(90% 80% at 90% 95%, rgba(0,187,187,.12), transparent 60%), #eef4f5; }
-  @media (prefers-color-scheme: dark) {
-    :root { --ink: #f2f7f8; --muted: #9fb0bb; --card: rgba(28,39,51,.66); --border: rgba(255,255,255,.10); --field: rgba(20,28,36,.55); --track: rgba(255,255,255,.06); }
-    body { background: radial-gradient(120% 90% at 12% 8%, rgba(0,187,187,.16), transparent 55%), radial-gradient(90% 80% at 90% 95%, rgba(0,187,187,.10), transparent 60%), #141C24; }
-  }
-  main.card { width: min(94vw, 380px); padding: 24px; border-radius: 20px; background: var(--card); border: 1px solid var(--border); box-shadow: 0 18px 50px rgba(11,25,34,.16); backdrop-filter: blur(24px) saturate(140%); -webkit-backdrop-filter: blur(24px) saturate(140%); }
-  .brand { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 700; letter-spacing: .04em; color: var(--muted); text-transform: uppercase; }
-  .mark { width: 22px; height: 22px; border-radius: 6px; background: var(--brand); box-shadow: inset -6px -6px 0 0 rgba(20,28,36,.28); }
-  h1 { font-size: 19px; margin: 12px 0 4px; }
-  p.lead { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
-  .field { display: block; margin-bottom: 12px; font-size: 12px; color: var(--muted); }
-  .field span { display: block; margin-bottom: 6px; font-weight: 600; }
-  input, select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--field); color: var(--ink); font-size: 15px; font-family: inherit; }
-  input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-  .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 4px 0 14px; padding: 4px; border-radius: 12px; background: var(--track); }
-  .mode { padding: 8px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
-  .mode[aria-selected="true"] { background: var(--brand); color: var(--brand-ink); }
-  .hint { font-size: 12px; line-height: 1.5; color: var(--muted); margin: 2px 0 0; min-height: 1.5em; }
-  .row { display: flex; gap: 8px; margin-top: 18px; }
-  button.ghost, button.primary { flex: 1; padding: 11px 12px; border-radius: 11px; font-family: inherit; font-size: 14px; cursor: pointer; }
-  button.ghost { border: 1px solid var(--border); background: transparent; color: inherit; }
-  button.primary { border: 1px solid var(--brand); background: var(--brand); color: var(--brand-ink); font-weight: 700; }
-  button:disabled { opacity: .5; cursor: default; }
-  #status { font-size: 12px; line-height: 1.5; margin-top: 12px; min-height: 1.5em; color: var(--muted); }
-  #status.error { color: #b3261e; }
-  @media (prefers-color-scheme: dark) { #status.error { color: #ff8a7a; } }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--page); color: var(--ink); font-family: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: #008c8c; }
   [hidden] { display: none !important; }
+  .account-page { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px 32px; }
+  .account-header { width: 100%; max-width: 450px; margin-bottom: 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .account-logo { display: block; width: 40px; height: 40px; margin-bottom: 6px; }
+  .account-title { margin: 0; color: var(--ink); font-size: 24px; font-weight: 500; letter-spacing: -0.2px; line-height: 1.3; }
+  .account-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+  .account-card { width: 100%; max-width: 450px; padding: 24px; border-radius: 52px; corner-shape: superellipse(1.6); background: var(--surface); box-shadow: 0 4px 32px rgba(0, 0, 0, .02); }
+  .account-tabs { display: flex; gap: 4px; margin: -8px 0 28px; padding: 0; border-bottom: 1px solid var(--line); }
+  .account-tab { position: relative; flex: 1; min-height: 44px; padding: 10px 12px; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: color 120ms ease, background-color 120ms ease; }
+  .account-tab:hover { background: var(--page); }
+  .account-tab:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; border-radius: 4px; }
+  .account-tab[aria-selected="true"] { color: var(--brand); }
+  .account-tab[aria-selected="true"]::after { content: ""; position: absolute; right: 8px; bottom: -1px; left: 8px; height: 2px; border-radius: 2px 2px 0 0; background: var(--brand); }
+  .account-form { display: flex; flex-direction: column; gap: 20px; }
+  .account-hidden { display: none; }
+  .account-field { display: flex; flex-direction: column; gap: 7px; }
+  .account-field label, .account-label { color: #3c4043; font-size: 14px; font-weight: 500; line-height: 1.4; }
+  .account-field input, .account-field select { width: 100%; min-height: 52px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 4px; outline: none; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; line-height: 1.4; transition: border-color 120ms ease, box-shadow 120ms ease; }
+  .account-field select { appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 20px) 50%, calc(100% - 15px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; padding-right: 36px; }
+  .account-field input:hover, .account-field select:hover { border-color: #9aa0a6; }
+  .account-field input:focus, .account-field select:focus { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+  .account-field input:disabled, .account-field select:disabled { background: var(--page); color: #80868b; cursor: not-allowed; }
+  .account-field input:user-invalid { border-color: var(--danger); }
+  .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 0; padding: 4px; border-radius: 12px; background: #f1f3f4; }
+  .mode { min-height: 40px; padding: 8px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+  .mode[aria-selected="true"] { background: var(--brand); color: var(--brand-ink); font-weight: 700; }
+  .mode:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .mode:disabled { cursor: default; }
+  .hint { margin: -8px 0 0; min-height: 1.5em; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+  .btn { min-height: 40px; padding: 10px 22px; border-radius: 4px; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; transition: background-color 120ms ease, box-shadow 120ms ease; }
+  .btn.primary { border: 0; background: var(--brand); color: var(--brand-ink); font-weight: 700; }
+  .btn.primary:hover { background: var(--brand-hover); box-shadow: 0 1px 2px rgba(60, 64, 67, .30); }
+  .btn.primary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .btn.primary:active { background: #009494; }
+  .btn.primary:disabled { background: #a6ebeb; color: #4a7c7c; box-shadow: none; cursor: wait; }
+  .btn.ghost { border: 0; background: transparent; color: var(--muted); font-weight: 500; }
+  .btn.ghost:hover { background: #f1f3f4; }
+  .btn.ghost:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .btn.ghost:disabled { opacity: .5; cursor: default; }
+  .account-status { min-height: 20px; margin: -8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .account-status.error { color: var(--danger); }
+  .account-status.success { color: var(--success); }
+  .account-note { margin: 26px 0 0; padding-top: 10px; border-top: 1px solid #f1f3f4; color: var(--muted); font-size: 12px; line-height: 1.7; }
+  @media (max-width: 520px) {
+    .account-page { padding: 32px 16px 24px; }
+    .account-card { background: none; padding: 0; box-shadow: none; }
+    .account-tabs { margin-top: 0; }
+  }
+  @media (max-width: 400px) {
+    .account-page { padding: 28px 12px 20px; }
+    .account-title { font-size: 22px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .account-tab, .account-field input, .account-field select, .btn, .mode { transition: none; }
+  }
 </style>
 </head>
 <body data-origins="__ALLOWED_ORIGINS__">
-<main class="card">
-  <div class="brand"><span class="mark" aria-hidden="true"></span>Artichoke Account</div>
-  <h1>ログイン</h1>
-  <p class="lead">系列を選んで、パスワードかパスキーでログインします。</p>
-  <form id="login-form" novalidate>
-    <label class="field" for="series"><span>系列</span>
-      <select id="series" name="series">
-        <option value="sentaro" selected>Sentaro</option>
-      </select>
-    </label>
-    <div class="modes" role="tablist" aria-label="ログイン方式">
-      <button type="button" class="mode" id="mode-password" data-mode="password" role="tab" aria-selected="true">パスワード</button>
-      <button type="button" class="mode" id="mode-passkey" data-mode="passkey" role="tab" aria-selected="false">パスキー</button>
+<main class="account-page">
+  <header class="account-header">
+    <svg class="account-logo" viewBox="0 0 20 20" role="img" aria-label="Artichoke">
+      <path d="M19.4142 9.41421C19.7032 9.70324 19.8478 9.84776 19.9239 10.0315C20 10.2153 20 10.4197 20 10.8284V18C20 18.9428 20 19.4142 19.7071 19.7071C19.4142 20 18.9428 20 18 20H10.8284C10.4197 20 10.2153 20 10.0315 19.9239C9.84776 19.8478 9.70324 19.7032 9.41421 19.4142L5 15H13C13.9428 15 14.4142 15 14.7071 14.7071C15 14.4142 15 13.9428 15 13V5L19.4142 9.41421ZM9.17157 0C9.58032 0 9.7847 0 9.96847 0.0761205C10.1522 0.152241 10.2968 0.296756 10.5858 0.585786L15 5H7C6.05719 5 5.58579 5 5.29289 5.29289C5 5.58579 5 6.05719 5 7V15L0.585786 10.5858C0.296756 10.2968 0.152241 10.1522 0.0761205 9.96847C0 9.7847 0 9.58032 0 9.17157V2C0 1.05719 0 0.585786 0.292893 0.292893C0.585786 0 1.05719 0 2 0H9.17157Z" fill="#141C24"/>
+      <path d="M19.4142 9.41421C19.7032 9.70324 19.8478 9.84776 19.9239 10.0315C20 10.2153 20 10.4197 20 10.8284V18C20 18.9428 20 19.4142 19.7071 19.7071C19.4142 20 18.9428 20 18 20H10.8284C10.4197 20 10.2153 20 10.0315 19.9239C9.84776 19.8478 9.70324 19.7032 9.41421 19.4142L5 15H13C13.9428 15 14.4142 15 14.7071 14.7071C15 14.4142 15 13.9428 15 13V5L19.4142 9.41421Z" fill="#00BBBB"/>
+    </svg>
+    <h1 class="account-title">Artichoke Account</h1>
+    <p class="account-subtitle">ログインまたは新しいアカウントを作成します。</p>
+  </header>
+
+  <section class="account-card">
+    <div class="account-tabs" role="tablist" aria-label="アカウント操作">
+      <button class="account-tab" type="button" role="tab" id="tab-login" aria-controls="login-form" aria-selected="true" data-mode="login">ログイン</button>
+      <button class="account-tab" type="button" role="tab" id="tab-register" aria-controls="register-form" aria-selected="false" data-mode="register">新規作成</button>
     </div>
-    <label class="field" for="id"><span>ID</span>
-      <input id="id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required>
-    </label>
-    <label class="field" id="password-field" for="password"><span>パスワード</span>
-      <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128">
-    </label>
-    <p class="hint" id="mode-hint">ID とパスワードでログインします。</p>
-    <div class="row">
-      <button id="cancel" type="button" class="ghost">キャンセル</button>
-      <button id="submit" type="submit" class="primary">ログイン</button>
-    </div>
-    <p id="status" role="status" aria-live="polite"></p>
-  </form>
+
+    <form id="login-form" class="account-form" novalidate>
+      <div class="account-field">
+        <label for="series">系列</label>
+        <select id="series" name="series">
+          <option value="sentaro" selected>Sentaro</option>
+        </select>
+      </div>
+      <div class="account-field">
+        <span class="account-label" id="login-method-label">ログイン方法</span>
+        <div class="modes" role="tablist" aria-labelledby="login-method-label">
+          <button type="button" class="mode" id="mode-password" data-mode="password" role="tab" aria-selected="true">パスワード</button>
+          <button type="button" class="mode" id="mode-passkey" data-mode="passkey" role="tab" aria-selected="false">パスキー</button>
+        </div>
+      </div>
+      <div class="account-field">
+        <label for="id">ID</label>
+        <input id="id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required>
+      </div>
+      <div class="account-field" id="password-field">
+        <label for="password">パスワード</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128">
+      </div>
+      <p class="hint" id="mode-hint">ID とパスワードでログインします。</p>
+      <div class="actions">
+        <button id="cancel" type="button" class="btn ghost">キャンセル</button>
+        <button id="submit" type="submit" class="btn primary">ログイン</button>
+      </div>
+      <p id="status" class="account-status" role="status" aria-live="polite"></p>
+    </form>
+
+    <form id="register-form" class="account-form account-hidden" novalidate>
+      <div class="account-field">
+        <label for="register-series">系列</label>
+        <select id="register-series" name="series">
+          <option value="sentaro" selected>Sentaro</option>
+        </select>
+      </div>
+      <div class="account-field">
+        <label for="register-id">ID</label>
+        <input id="register-id" name="id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required>
+      </div>
+      <div class="account-field">
+        <label for="register-password">パスワード</label>
+        <input id="register-password" name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+      </div>
+      <div class="account-field">
+        <label for="register-password-confirm">パスワード（確認）</label>
+        <input id="register-password-confirm" name="password-confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+      </div>
+      <p class="hint" id="register-hint">ID は 20 文字以内、パスワードは 8 文字以上で入力してください。</p>
+      <div class="actions">
+        <button id="register-cancel" type="button" class="btn ghost">キャンセル</button>
+        <button id="register-submit" type="submit" class="btn primary">アカウントを作成</button>
+      </div>
+      <p id="register-status" class="account-status" role="status" aria-live="polite"></p>
+    </form>
+
+    <p class="account-note">認証情報はアカウントサービスへ送信され、元のサービスへ認証結果を安全に返します。パスワードはハッシュ値のみ保存され、端末専用の復号キーはサーバーに保存されません。<br>
+    ログインまたは新規登録した時点で<a href="https://search3958.github.io/policies/">利用規約 および 個人情報処理政策</a>へ同意したものと認識します。</p>
+  </section>
 </main>
 <script src="/login.js"></script>
 </body>
@@ -98,8 +179,11 @@ export const LOGIN_JS = `(function () {
   var validNonce = /^[A-Za-z0-9_-]{16,64}$/.test(nonce);
   var hostMode = validOrigin && validNonce;
 
-  var form = document.getElementById("login-form");
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".account-tab"));
+  var loginForm = document.getElementById("login-form");
+  var registerForm = document.getElementById("register-form");
   var seriesSelect = document.getElementById("series");
+  var registerSeriesSelect = document.getElementById("register-series");
   var idInput = document.getElementById("id");
   var passwordInput = document.getElementById("password");
   var passwordField = document.getElementById("password-field");
@@ -108,28 +192,48 @@ export const LOGIN_JS = `(function () {
   var submitBtn = document.getElementById("submit");
   var cancelBtn = document.getElementById("cancel");
   var modeButtons = Array.prototype.slice.call(document.querySelectorAll(".mode"));
+  var registerIdInput = document.getElementById("register-id");
+  var registerPasswordInput = document.getElementById("register-password");
+  var registerConfirmInput = document.getElementById("register-password-confirm");
+  var registerStatusEl = document.getElementById("register-status");
+  var registerSubmitBtn = document.getElementById("register-submit");
+  var registerCancelBtn = document.getElementById("register-cancel");
   var mode = "password";
   var busy = false;
 
   var requestedSeries = params.get("series") || "";
-  if (/^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries)) {
+  function applyRequestedSeries(select) {
+    if (!select || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries)) return;
     var hasOption = false;
-    for (var i = 0; i < seriesSelect.options.length; i++) {
-      if (seriesSelect.options[i].value === requestedSeries) { hasOption = true; break; }
+    for (var i = 0; i < select.options.length; i++) {
+      if (select.options[i].value === requestedSeries) { hasOption = true; break; }
     }
     if (!hasOption) {
       var opt = document.createElement("option");
       opt.value = requestedSeries;
       opt.textContent = requestedSeries;
-      seriesSelect.appendChild(opt);
+      select.appendChild(opt);
     }
-    seriesSelect.value = requestedSeries;
+    select.value = requestedSeries;
+  }
+  applyRequestedSeries(seriesSelect);
+  applyRequestedSeries(registerSeriesSelect);
+
+  function setStatus(el, message, kind) {
+    if (!el) return;
+    el.textContent = message || "";
+    el.className = "account-status" + (kind ? " " + kind : "");
   }
 
-  function setStatus(message, isError) {
-    if (!statusEl) return;
-    statusEl.textContent = message || "";
-    if (isError) statusEl.className = "error"; else statusEl.className = "";
+  function setTab(next) {
+    if (next !== "login" && next !== "register") return;
+    for (var i = 0; i < tabButtons.length; i++) {
+      tabButtons[i].setAttribute("aria-selected", tabButtons[i].getAttribute("data-mode") === next ? "true" : "false");
+    }
+    loginForm.classList.toggle("account-hidden", next !== "login");
+    registerForm.classList.toggle("account-hidden", next !== "register");
+    setStatus(statusEl, "", "");
+    setStatus(registerStatusEl, "", "");
   }
 
   function setMode(next) {
@@ -151,14 +255,20 @@ export const LOGIN_JS = `(function () {
     }
   }
 
-  var requestedMode = params.get("mode") || "password";
-  setMode(requestedMode === "passkey" ? "passkey" : "password");
+  setMode((params.get("mode") || "password") === "passkey" ? "passkey" : "password");
+  setTab(params.get("tab") === "register" ? "register" : "login");
 
+  for (var t = 0; t < tabButtons.length; t++) {
+    tabButtons[t].addEventListener("click", function (ev) {
+      if (busy) return;
+      setTab(ev.currentTarget.getAttribute("data-mode"));
+    });
+  }
   for (var m = 0; m < modeButtons.length; m++) {
     modeButtons[m].addEventListener("click", function (ev) {
       if (busy) return;
       setMode(ev.currentTarget.getAttribute("data-mode"));
-      setStatus("", false);
+      setStatus(statusEl, "", "");
     });
   }
 
@@ -263,25 +373,32 @@ export const LOGIN_JS = `(function () {
     busy = next;
     submitBtn.disabled = next;
     cancelBtn.disabled = next;
+    registerSubmitBtn.disabled = next;
+    registerCancelBtn.disabled = next;
     idInput.disabled = next;
     passwordInput.disabled = next;
     seriesSelect.disabled = next;
+    registerSeriesSelect.disabled = next;
+    registerIdInput.disabled = next;
+    registerPasswordInput.disabled = next;
+    registerConfirmInput.disabled = next;
     for (var i = 0; i < modeButtons.length; i++) modeButtons[i].disabled = next;
+    for (var j = 0; j < tabButtons.length; j++) tabButtons[j].disabled = next;
   }
 
-  function onSubmit(ev) {
+  function onLoginSubmit(ev) {
     if (ev) ev.preventDefault();
     if (busy) return;
     var id = (idInput.value || "").trim();
     var seriesId = seriesSelect.value;
     var password = passwordInput.value || "";
-    if (!id) { setStatus("ID を入力してください。", true); idInput.focus(); return; }
+    if (!id) { setStatus(statusEl, "ID を入力してください。", "error"); idInput.focus(); return; }
     if (mode === "password" && !password) {
-      setStatus("パスワードを入力してください。", true);
+      setStatus(statusEl, "パスワードを入力してください。", "error");
       passwordInput.focus();
       return;
     }
-    setStatus("確認しています…", false);
+    setStatus(statusEl, "確認しています…", "");
     setBusy(true);
     var assertionPromise = mode === "passkey"
       ? getAssertion(id, seriesId)
@@ -297,30 +414,73 @@ export const LOGIN_JS = `(function () {
       if (hostMode) {
         var delivered = respond({ type: "artichoke-login-success", credentials: creds });
         if (delivered) {
-          setStatus("ログインしました。元の画面に戻ります…", false);
+          setStatus(statusEl, "ログインしました。元の画面に戻ります…", "success");
         } else {
-          setStatus("ログインしましたが、元の画面へ認証情報を渡せませんでした。Artichoke SDK から開き直してください。", true);
+          setStatus(statusEl, "ログインしましたが、元の画面へ認証情報を渡せませんでした。Artichoke SDK から開き直してください。", "error");
         }
       } else {
-        setStatus("ログインしました。この画面単体では認証情報を引き渡せないため、Artichoke SDK から開いてください。", false);
+        setStatus(statusEl, "ログインしました。この画面単体では認証情報を引き渡せないため、Artichoke SDK から開いてください。", "success");
       }
     }).catch(function (err) {
-      setStatus(err && err.message ? String(err.message) : "ログインに失敗しました。", true);
+      setStatus(statusEl, err && err.message ? String(err.message) : "ログインに失敗しました。", "error");
     }).then(function () {
       setBusy(false);
     });
   }
 
-  form.addEventListener("submit", onSubmit);
-
-  cancelBtn.addEventListener("click", function () {
+  function onRegisterSubmit(ev) {
+    if (ev) ev.preventDefault();
     if (busy) return;
-    var delivered = respond({ type: "artichoke-login-cancelled" });
-    setStatus(delivered ? "キャンセルしました。" : "キャンセルしました。", false);
-  });
+    var id = (registerIdInput.value || "").trim();
+    var seriesId = registerSeriesSelect.value;
+    var password = registerPasswordInput.value || "";
+    var confirm = registerConfirmInput.value || "";
+    if (!id) { setStatus(registerStatusEl, "ID を入力してください。", "error"); registerIdInput.focus(); return; }
+    if (id.length > 20) { setStatus(registerStatusEl, "ID は 20 文字以内で入力してください。", "error"); registerIdInput.focus(); return; }
+    if (!/^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/.test(id)) { setStatus(registerStatusEl, "ID に使えない文字が含まれています。", "error"); registerIdInput.focus(); return; }
+    if (Array.from(password).length < 8) { setStatus(registerStatusEl, "パスワードは 8 文字以上で入力してください。", "error"); registerPasswordInput.focus(); return; }
+    if (Array.from(password).length > 128) { setStatus(registerStatusEl, "パスワードは 128 文字以内で入力してください。", "error"); registerPasswordInput.focus(); return; }
+    if (password !== confirm) { setStatus(registerStatusEl, "パスワードが一致しません。", "error"); registerConfirmInput.focus(); return; }
+    setStatus(registerStatusEl, "作成しています…", "");
+    setBusy(true);
+    postJson("/v1/auth/register", { series_id: seriesId, id: id, password: password }).then(function (res) {
+      registerPasswordInput.value = "";
+      registerConfirmInput.value = "";
+      var creds = credentialsFromResponse(res);
+      if (hostMode) {
+        var delivered = respond({ type: "artichoke-login-success", credentials: creds });
+        if (delivered) {
+          setStatus(registerStatusEl, "アカウントを作成してログインしました。元の画面に戻ります…", "success");
+        } else {
+          setStatus(registerStatusEl, "アカウントを作成しましたが、元の画面へ認証情報を渡せませんでした。Artichoke SDK から開き直してください。", "error");
+        }
+      } else {
+        setStatus(registerStatusEl, "アカウントを作成しました。この画面単体では認証情報を引き渡せないため、Artichoke SDK から開いてください。", "success");
+      }
+    }).catch(function (err) {
+      setStatus(registerStatusEl, err && err.message ? String(err.message) : "アカウントを作成できませんでした。", "error");
+    }).then(function () {
+      setBusy(false);
+    });
+  }
+
+  function cancelFlow() {
+    if (busy) return;
+    respond({ type: "artichoke-login-cancelled" });
+    if (registerForm && !registerForm.classList.contains("account-hidden")) {
+      setStatus(registerStatusEl, "キャンセルしました。", "");
+    } else {
+      setStatus(statusEl, "キャンセルしました。", "");
+    }
+  }
+
+  loginForm.addEventListener("submit", onLoginSubmit);
+  registerForm.addEventListener("submit", onRegisterSubmit);
+  cancelBtn.addEventListener("click", cancelFlow);
+  registerCancelBtn.addEventListener("click", cancelFlow);
 
   if (!hostMode) {
-    setStatus("この画面は Artichoke SDK から開くと、ログイン結果を元のアプリへ安全に返します。", false);
+    setStatus(statusEl, "この画面は Artichoke SDK から開くと、ログイン結果を元のアプリへ安全に返します。", "");
   }
 })();
 `;

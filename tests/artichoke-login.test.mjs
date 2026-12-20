@@ -356,12 +356,20 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
     assert.match(csp, /base-uri 'none'/);
     assert.match(csp, /form-action 'none'/);
     assert.match(csp, /frame-ancestors 'self' https:\/\/artichoke-d-g\.github\.io https:\/\/search3958\.github\.io/);
-    // Brand colors and outline (Artichoke #00BBBB / #141C24, translucent blur card)
+    // Brand colors and clean account-page outline (Artichoke #00BBBB / #141C24, light gray page, white card)
     assert.match(page.text, /#00BBBB/i);
     assert.match(page.text, /#141C24/i);
-    assert.match(page.text, /backdrop-filter:\s*blur/);
+    assert.match(page.text, /--page:\s*#f8f8f9/i);
+    assert.match(page.text, /\.account-card\s*\{[^}]*background:\s*var\(--surface\)/);
+    assert.match(page.text, /\.account-tab\[aria-selected="true"\]::after/);
+    // Two tabs: ログイン / 新規作成 (underline tabs like 0F8 Account)
+    assert.match(page.text, /data-mode="login"[^>]*>ログイン<\/button>/);
+    assert.match(page.text, /data-mode="register"[^>]*>新規作成<\/button>/);
     // Mode switch: password / passkey only (2 choices) + series selection (Sentaro)
-    for (const id of ["login-form", "series", "mode-password", "mode-passkey", "id", "password", "password-field", "submit", "cancel", "status"]) {
+    for (const id of [
+      "login-form", "series", "mode-password", "mode-passkey", "id", "password", "password-field", "submit", "cancel", "status",
+      "register-form", "register-series", "register-id", "register-password", "register-password-confirm", "register-submit", "register-cancel", "register-status",
+    ]) {
       assert.match(page.text, new RegExp(`id="${id}"`), `missing element #${id}`);
     }
     assert.match(page.text, /<option value="sentaro"[^>]*>Sentaro<\/option>/);
@@ -371,7 +379,12 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
     assert.ok(!/mode-both/.test(page.text), "no 'mode-both' button may remain");
     assert.ok(!page.text.includes("両方"), "the login page must not mention '両方' anymore");
     assert.match(page.text, /grid-template-columns:\s*repeat\(2,\s*1fr\)/);
-    assert.match(page.text, /パスワードかパスキーでログインします/);
+    assert.match(page.text, /ログインまたは新しいアカウントを作成します/);
+    // Registration tab: ID, password, password confirmation, validation that does not flag fields before input
+    assert.match(page.text, /id="register-password"[^>]*minlength="8"[^>]*maxlength="128"[^>]*autocomplete="new-password"[^>]*required/);
+    assert.match(page.text, /id="register-password-confirm"[^>]*minlength="8"[^>]*maxlength="128"[^>]*autocomplete="new-password"[^>]*required/);
+    assert.match(page.text, /input:user-invalid\s*\{[^}]*border-color/);
+    assert.match(page.text, /<a href="https:\/\/search3958\.github\.io\/policies\/">/);
     // Only external script (strict CSP); no inline handlers or inline script blocks.
     assert.match(page.text, /<script src="\/login\.js"><\/script>/);
     assert.ok(!/<script(?![^>]*\bsrc=)/i.test(page.text), "login page must not contain inline scripts");
@@ -386,6 +399,7 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
   assert.equal(js.headers.get("cache-control"), "no-store");
   assert.equal(js.headers.get("x-content-type-options"), "nosniff");
   assert.match(js.text, /\/v1\/auth\/login/);
+  assert.match(js.text, /\/v1\/auth\/register/);
   assert.match(js.text, /\/v1\/auth\/passkey\/options/);
   assert.match(js.text, /artichoke-login-success/);
   assert.match(js.text, /artichoke-login-cancelled/);
@@ -394,6 +408,8 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
   assert.match(js.text, /data-origins/);
   assert.match(js.text, /\/\^\[A-Za-z0-9_-\]\{16,64\}\$\/\.test\(nonce\)/);
   assert.match(js.text, /textContent/);
+  assert.match(js.text, /initialize|setTab\(params\.get\("tab"\)/);
+  assert.match(js.text, /register-password-confirm/);
   assert.ok(!/\bboth\b/.test(js.text), "login.js must not expose the legacy 'both' mode");
   assert.ok(!js.text.includes("両方"), "login.js must not mention '両方'");
   assert.ok(!/\b(innerHTML|outerHTML|document\.write|insertAdjacentHTML|eval|Function\()/.test(js.text), "login JS must not use unsafe DOM sinks");
@@ -410,4 +426,106 @@ test("login HTML host page: /login, /ui/login, CSP, brand, 2 mode switch (passwo
   // Static pages are served without requiring an Origin header (loaded in an iframe/popup).
   const noOrigin = await w.artichoke({ method: "GET", path: "/login" });
   assert.equal(noOrigin.status, 200);
+});
+
+test("register: POST /v1/auth/register creates a 0F8-compatible account on the series and completes the 6-step login", async () => {
+  const accountsBefore = (await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n;
+
+  const res = await w.artichoke({
+    path: "/v1/auth/register",
+    body: { series_id: "sentaro", id: "NewBie", password: "brandnewpass1" },
+    origin: SENTARO_ORIGIN,
+  });
+  assert.equal(res.status, 201, res.text);
+  const b = res.json;
+  assert.equal(b.ok, true);
+  assert.equal(b.registered, true);
+  assert.equal(b.id, "newbie", "ID is trimmed and lowercased like the 0F8 series");
+  assert.equal(b.series_id, "sentaro");
+  assert.match(b.token_id, /^tok/);
+  assert.match(b.decrypt_key, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(b.expires_at - b.issued_at, 72 * 60 * 60 * 1000, "token lifetime max 3 days");
+  assert.equal(b.renew_after - b.issued_at, 24 * 60 * 60 * 1000, "renewal every 24h");
+  assert.equal(b.degraded, false);
+  assert.equal(b.sync.status, "full");
+  assert.deepEqual(b.sync.failed_series, []);
+  assert.equal(b.login_mode, "password");
+  assert.equal(b.token, undefined, "raw token must not be returned to client");
+  assert.equal(b.sync.results.length, 2, "other series notified: series-b, series-c");
+
+  // Existing 0F8 accounts table, existing hash format (v1$pbkdf2-sha256$...), existing defaults.
+  const acc = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("newbie").first();
+  assert.ok(acc, "account row must exist");
+  assert.match(acc.pw_hash1, /^v1\$pbkdf2-sha256\$12000\$[A-Za-z0-9_-]{43}\$[A-Za-z0-9_-]{43}$/);
+  assert.match(acc.pw_hash2, /^v1\$pbkdf2-sha256\$8000\$[A-Za-z0-9_-]{43}\$[A-Za-z0-9_-]{43}$/);
+  assert.equal(acc.token, "[]");
+  assert.equal(acc.data, JSON.stringify({ v: 2, domains: {} }));
+  assert.equal(JSON.parse(acc.account_info).name, "newbie");
+  assert.equal(acc.icon, null);
+  assert.equal((await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n, accountsBefore + 1);
+
+  // Artichoke token: active, encrypted under a client-held key that is never stored server-side.
+  const row = await w.artichokeDb.prepare("SELECT * FROM tokens WHERE token_id = ?").bind(b.token_id).first();
+  assert.equal(row.status, "active");
+  assert.equal(row.user_id, "newbie");
+  assert.equal(row.created_by, "login");
+  assert.equal(row.sync_status, "full");
+  assert.ok(row.token_ciphertext && row.token_ciphertext.length > 20);
+  const dumpText = JSON.stringify(w.artichokeDb.dumpAll());
+  assert.ok(!dumpText.includes(b.decrypt_key), "decrypt key must not exist anywhere in server DB");
+  const bHash = w.seriesB.calls.filter((c) => c.path === "/v1/artichoke/store-token-hash").at(-1);
+  assert.equal(bHash.body.token_hash, row.token_hash);
+  assert.ok(bHash.sigValid);
+  const seriesRow = await w.sentaroDb.prepare("SELECT * FROM artichoke_tokens WHERE token_id = ?").bind(b.token_id).first();
+  assert.equal(seriesRow.status, "active");
+
+  // The new account can log in through Artichoke…
+  const login = await w.login("newbie", "brandnewpass1");
+  assert.equal(login.status, 200, login.text);
+  assert.equal(login.json.ok, true);
+  assert.equal(login.json.id, "newbie");
+
+  // …and through the existing 0F8 login endpoint (full password-hash compatibility).
+  const o8 = await w.sentaro({ path: "/v1/auth/login", body: { id: "newbie", password: "brandnewpass1" }, origin: SENTARO_ORIGIN });
+  assert.equal(o8.status, 200, o8.text);
+  assert.equal(o8.json.ok, true);
+  assert.equal(typeof o8.json.token, "string");
+  assert.equal(typeof o8.json.dataAccessKey, "string");
+
+  // Wrong password is still rejected.
+  const bad = await w.login("newbie", "wrong-password-x");
+  assert.equal(bad.status, 401);
+  assert.equal(bad.json.error.code, "invalid_credentials");
+});
+
+test("register: duplicate ID, invalid input and unknown series are rejected without touching accounts", async () => {
+  const countBefore = (await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n;
+  const tokenCountBefore = (await w.artichokeDb.prepare("SELECT COUNT(*) AS n FROM tokens").first()).n;
+
+  const dup = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "sentaro", id: "alice", password: "anotherpass1" } });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.json.error.code, "id_exists");
+
+  const longId = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "sentaro", id: "a".repeat(21), password: "anotherpass1" } });
+  assert.equal(longId.status, 400);
+  assert.equal(longId.json.error.code, "invalid_id");
+
+  const badId = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "sentaro", id: "bad id!", password: "anotherpass1" } });
+  assert.equal(badId.status, 400);
+  assert.equal(badId.json.error.code, "invalid_id");
+
+  const shortPw = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "sentaro", id: "zz-new-id", password: "short" } });
+  assert.equal(shortPw.status, 400);
+  assert.equal(shortPw.json.error.code, "invalid_password");
+
+  const noSeries = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "nope", id: "zz-new-id", password: "anotherpass1" } });
+  assert.equal(noSeries.status, 400);
+  assert.equal(noSeries.json.error.code, "unknown_series");
+
+  const evil = await w.artichoke({ path: "/v1/auth/register", body: { series_id: "sentaro", id: "zz-new-id", password: "anotherpass1" }, origin: "https://evil.example" });
+  assert.equal(evil.status, 403);
+  assert.equal(evil.json.error.code, "origin_not_allowed");
+
+  assert.equal((await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n, countBefore);
+  assert.equal((await w.artichokeDb.prepare("SELECT COUNT(*) AS n FROM tokens").first()).n, tokenCountBefore);
 });

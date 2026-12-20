@@ -407,6 +407,67 @@ async function handleLogin(request, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Registration: create the account on the owning series, then run the normal
+// 6-step login flow for it (same response shape as /v1/auth/login + registered).
+// ---------------------------------------------------------------------------
+
+function validateRegisterId(value) {
+  if (typeof value !== "string") throw new ApiError(400, "invalid_id", "ID is required.");
+  const id = value.trim().toLowerCase();
+  if (id.length < 1 || id.length > 20) throw new ApiError(400, "invalid_id", "ID must be 1-20 characters.");
+  if (!/^[a-z0-9._~!$&'()*+,;=:@%-]+$/.test(id)) throw new ApiError(400, "invalid_id", "ID contains unsupported characters.");
+  return id;
+}
+
+function validateRegisterPassword(value) {
+  if (typeof value !== "string") throw new ApiError(400, "invalid_password", "Password is required.");
+  const length = [...value].length;
+  if (length < 8 || length > 128) throw new ApiError(400, "invalid_password", "Password must be 8-128 characters.");
+  return value;
+}
+
+async function handleRegister(request, env) {
+  const body = await readJsonBody(request);
+  const seriesId = String(body.series_id || "");
+  const series = await getSeries(env, seriesId);
+  if (!series || !series.enabled) throw new ApiError(400, "unknown_series", "Unknown or disabled series.");
+  const id = validateRegisterId(body.id);
+  const password = validateRegisterPassword(body.password);
+  const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : undefined;
+
+  // Step 1: create the account on the owning series (HMAC-signed server-to-server call).
+  // The series enforces duplicate-ID checks and stores only the 0F8-compatible password hashes.
+  let regRes;
+  try {
+    regRes = await callSeriesOnce(env, series, "POST", "/v1/artichoke/register", { id, password, ...(name ? { name } : {}) });
+  } catch (e) {
+    throw new ApiError(502, "series_unavailable", "The series server could not be reached for registration.");
+  }
+  const registered = regRes.status >= 200 && regRes.status < 300 && regRes.json && regRes.json.ok !== false && regRes.json.registered === true;
+  if (!registered) {
+    const code = regRes.json?.error?.code || "series_registration_failed";
+    const message = regRes.json?.error?.message || "Registration failed.";
+    await audit(env, "register.rejected", { user_id: id, detail: { series_id: seriesId, status: regRes.status, code } });
+    if (code === "id_exists") throw new ApiError(409, "id_exists", "This ID is already registered.");
+    if (regRes.status === 400 && (code === "invalid_id" || code === "invalid_password")) throw new ApiError(400, code, message);
+    if (regRes.status >= 400 && regRes.status < 500) throw new ApiError(regRes.status, code, message);
+    throw new ApiError(502, "series_registration_failed", "Series registration failed.");
+  }
+  await audit(env, "register.success", { user_id: id, detail: { series_id: seriesId } });
+
+  // Step 2: complete the normal 6-step login flow for the new account
+  // (pending token -> series verify -> other-series hash sync -> AES-256-GCM encrypted token -> token_id + decrypt_key).
+  const loginRequest = new Request("https://artichoke.internal/v1/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ series_id: seriesId, id, password, mode: "password" }),
+  });
+  const loginResponse = await handleLogin(loginRequest, env);
+  const issued = await loginResponse.json();
+  return jsonResponse({ ...issued, registered: true }, 201);
+}
+
+// ---------------------------------------------------------------------------
 // Token renewal (24h) with 30s retry window
 // ---------------------------------------------------------------------------
 
@@ -866,6 +927,7 @@ async function route(request, env, ctx) {
   if (!env.DB) throw new Error("D1 binding DB is missing.");
 
   if (method === "POST" && path === "/v1/auth/login") return handleLogin(request, env);
+  if (method === "POST" && path === "/v1/auth/register") return handleRegister(request, env);
   if (method === "POST" && path === "/v1/auth/logout") return handleLogout(request, env);
   if (method === "POST" && path === "/v1/token/renew") return handleRenew(request, env);
   if (method === "POST" && path === "/v1/token/reissue") return handleReissue(request, env);

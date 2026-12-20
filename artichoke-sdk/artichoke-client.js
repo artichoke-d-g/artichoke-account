@@ -204,6 +204,20 @@ export class ArtichokeClient {
     return res;
   }
 
+  // Create a new account on the series (POST /v1/auth/register) and complete the 6-step login in one call.
+  // The returned credentials (token_id + decrypt_key) are stored on this device just like login().
+  async register({ id, password, name, seriesId = this.seriesId } = {}) {
+    if (!id) throw new ArtichokeError("invalid_id", "ID is required.");
+    if (typeof password !== "string" || Array.from(password).length < 8 || Array.from(password).length > 128) {
+      throw new ArtichokeError("invalid_password", "Password must be 8-128 characters.");
+    }
+    const body = { series_id: seriesId, id, password };
+    if (name) body.name = name;
+    const res = await this._post("/v1/auth/register", body);
+    this.saveCredentials(credentialsFromResponse(res));
+    return res;
+  }
+
   async registerPasskey({ label, credential } = {}) {
     const c = this.loadCredentials();
     if (!c) throw new ArtichokeError("not_logged_in", "Login first to register a passkey.");
@@ -243,10 +257,10 @@ export class ArtichokeClient {
 
   // ---- login via the Worker-hosted login screen (/login) ---------------------
 
-  _presentLoginUI(nonce, presentation, seriesId, loginMode, timeoutMs) {
+  _presentLoginUI(nonce, presentation, seriesId, loginMode, timeoutMs, tab = "login") {
     const win = this.windowRef;
     if (!win || !win.document) return Promise.reject(new ArtichokeError("window_unavailable", "Login UI needs a browser window."));
-    const query = `origin=${encodeURIComponent(this.requesterOrigin)}&nonce=${encodeURIComponent(nonce)}&series=${encodeURIComponent(seriesId)}&mode=${encodeURIComponent(loginMode)}`;
+    const query = `origin=${encodeURIComponent(this.requesterOrigin)}&nonce=${encodeURIComponent(nonce)}&series=${encodeURIComponent(seriesId)}&mode=${encodeURIComponent(loginMode)}${tab === "register" ? "&tab=register" : ""}`;
     const url = `${this.loginUiUrl}?${query}`;
     let popup = null;
     let iframe = null;
@@ -310,12 +324,16 @@ export class ArtichokeClient {
   // window with postMessage(targetOrigin = this.requesterOrigin) and a nonce; origin/source/nonce are verified.
   // mode: "iframe" | "popup" (how the login screen is presented)
   // loginMode: "password" | "passkey" (how the user authenticates on that screen; 2 choices)
-  async loginWithUI({ mode = "iframe", loginMode = "password", seriesId = this.seriesId, timeoutMs = null } = {}) {
+  // tab: "login" | "register" (which tab of the login screen opens first; both tabs stay reachable)
+  async loginWithUI({ mode = "iframe", loginMode = "password", seriesId = this.seriesId, timeoutMs = null, tab = "login" } = {}) {
     if (!["password", "passkey"].includes(loginMode)) {
       throw new ArtichokeError("invalid_mode", "loginMode must be password or passkey.");
     }
+    if (!["login", "register"].includes(tab)) {
+      throw new ArtichokeError("invalid_tab", "tab must be login or register.");
+    }
     const nonce = randomToken(18);
-    const credentials = await this._presentLoginUI(nonce, mode, seriesId, loginMode, timeoutMs);
+    const credentials = await this._presentLoginUI(nonce, mode, seriesId, loginMode, timeoutMs, tab);
     if (!credentials) return { ok: false, cancelled: true };
     if (
       typeof credentials !== "object" ||

@@ -14,8 +14,11 @@
   var validNonce = /^[A-Za-z0-9_-]{16,64}$/.test(nonce);
   var hostMode = validOrigin && validNonce;
 
-  var form = document.getElementById("login-form");
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".account-tab"));
+  var loginForm = document.getElementById("login-form");
+  var registerForm = document.getElementById("register-form");
   var seriesSelect = document.getElementById("series");
+  var registerSeriesSelect = document.getElementById("register-series");
   var idInput = document.getElementById("id");
   var passwordInput = document.getElementById("password");
   var passwordField = document.getElementById("password-field");
@@ -24,28 +27,48 @@
   var submitBtn = document.getElementById("submit");
   var cancelBtn = document.getElementById("cancel");
   var modeButtons = Array.prototype.slice.call(document.querySelectorAll(".mode"));
+  var registerIdInput = document.getElementById("register-id");
+  var registerPasswordInput = document.getElementById("register-password");
+  var registerConfirmInput = document.getElementById("register-password-confirm");
+  var registerStatusEl = document.getElementById("register-status");
+  var registerSubmitBtn = document.getElementById("register-submit");
+  var registerCancelBtn = document.getElementById("register-cancel");
   var mode = "password";
   var busy = false;
 
   var requestedSeries = params.get("series") || "";
-  if (/^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries)) {
+  function applyRequestedSeries(select) {
+    if (!select || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(requestedSeries)) return;
     var hasOption = false;
-    for (var i = 0; i < seriesSelect.options.length; i++) {
-      if (seriesSelect.options[i].value === requestedSeries) { hasOption = true; break; }
+    for (var i = 0; i < select.options.length; i++) {
+      if (select.options[i].value === requestedSeries) { hasOption = true; break; }
     }
     if (!hasOption) {
       var opt = document.createElement("option");
       opt.value = requestedSeries;
       opt.textContent = requestedSeries;
-      seriesSelect.appendChild(opt);
+      select.appendChild(opt);
     }
-    seriesSelect.value = requestedSeries;
+    select.value = requestedSeries;
+  }
+  applyRequestedSeries(seriesSelect);
+  applyRequestedSeries(registerSeriesSelect);
+
+  function setStatus(el, message, kind) {
+    if (!el) return;
+    el.textContent = message || "";
+    el.className = "account-status" + (kind ? " " + kind : "");
   }
 
-  function setStatus(message, isError) {
-    if (!statusEl) return;
-    statusEl.textContent = message || "";
-    if (isError) statusEl.className = "error"; else statusEl.className = "";
+  function setTab(next) {
+    if (next !== "login" && next !== "register") return;
+    for (var i = 0; i < tabButtons.length; i++) {
+      tabButtons[i].setAttribute("aria-selected", tabButtons[i].getAttribute("data-mode") === next ? "true" : "false");
+    }
+    loginForm.classList.toggle("account-hidden", next !== "login");
+    registerForm.classList.toggle("account-hidden", next !== "register");
+    setStatus(statusEl, "", "");
+    setStatus(registerStatusEl, "", "");
   }
 
   function setMode(next) {
@@ -67,14 +90,20 @@
     }
   }
 
-  var requestedMode = params.get("mode") || "password";
-  setMode(requestedMode === "passkey" ? "passkey" : "password");
+  setMode((params.get("mode") || "password") === "passkey" ? "passkey" : "password");
+  setTab(params.get("tab") === "register" ? "register" : "login");
 
+  for (var t = 0; t < tabButtons.length; t++) {
+    tabButtons[t].addEventListener("click", function (ev) {
+      if (busy) return;
+      setTab(ev.currentTarget.getAttribute("data-mode"));
+    });
+  }
   for (var m = 0; m < modeButtons.length; m++) {
     modeButtons[m].addEventListener("click", function (ev) {
       if (busy) return;
       setMode(ev.currentTarget.getAttribute("data-mode"));
-      setStatus("", false);
+      setStatus(statusEl, "", "");
     });
   }
 
@@ -179,25 +208,32 @@
     busy = next;
     submitBtn.disabled = next;
     cancelBtn.disabled = next;
+    registerSubmitBtn.disabled = next;
+    registerCancelBtn.disabled = next;
     idInput.disabled = next;
     passwordInput.disabled = next;
     seriesSelect.disabled = next;
+    registerSeriesSelect.disabled = next;
+    registerIdInput.disabled = next;
+    registerPasswordInput.disabled = next;
+    registerConfirmInput.disabled = next;
     for (var i = 0; i < modeButtons.length; i++) modeButtons[i].disabled = next;
+    for (var j = 0; j < tabButtons.length; j++) tabButtons[j].disabled = next;
   }
 
-  function onSubmit(ev) {
+  function onLoginSubmit(ev) {
     if (ev) ev.preventDefault();
     if (busy) return;
     var id = (idInput.value || "").trim();
     var seriesId = seriesSelect.value;
     var password = passwordInput.value || "";
-    if (!id) { setStatus("ID を入力してください。", true); idInput.focus(); return; }
+    if (!id) { setStatus(statusEl, "ID を入力してください。", "error"); idInput.focus(); return; }
     if (mode === "password" && !password) {
-      setStatus("パスワードを入力してください。", true);
+      setStatus(statusEl, "パスワードを入力してください。", "error");
       passwordInput.focus();
       return;
     }
-    setStatus("確認しています…", false);
+    setStatus(statusEl, "確認しています…", "");
     setBusy(true);
     var assertionPromise = mode === "passkey"
       ? getAssertion(id, seriesId)
@@ -213,29 +249,72 @@
       if (hostMode) {
         var delivered = respond({ type: "artichoke-login-success", credentials: creds });
         if (delivered) {
-          setStatus("ログインしました。元の画面に戻ります…", false);
+          setStatus(statusEl, "ログインしました。元の画面に戻ります…", "success");
         } else {
-          setStatus("ログインしましたが、元の画面へ認証情報を渡せませんでした。Artichoke SDK から開き直してください。", true);
+          setStatus(statusEl, "ログインしましたが、元の画面へ認証情報を渡せませんでした。Artichoke SDK から開き直してください。", "error");
         }
       } else {
-        setStatus("ログインしました。この画面単体では認証情報を引き渡せないため、Artichoke SDK から開いてください。", false);
+        setStatus(statusEl, "ログインしました。この画面単体では認証情報を引き渡せないため、Artichoke SDK から開いてください。", "success");
       }
     }).catch(function (err) {
-      setStatus(err && err.message ? String(err.message) : "ログインに失敗しました。", true);
+      setStatus(statusEl, err && err.message ? String(err.message) : "ログインに失敗しました。", "error");
     }).then(function () {
       setBusy(false);
     });
   }
 
-  form.addEventListener("submit", onSubmit);
-
-  cancelBtn.addEventListener("click", function () {
+  function onRegisterSubmit(ev) {
+    if (ev) ev.preventDefault();
     if (busy) return;
-    var delivered = respond({ type: "artichoke-login-cancelled" });
-    setStatus(delivered ? "キャンセルしました。" : "キャンセルしました。", false);
-  });
+    var id = (registerIdInput.value || "").trim();
+    var seriesId = registerSeriesSelect.value;
+    var password = registerPasswordInput.value || "";
+    var confirm = registerConfirmInput.value || "";
+    if (!id) { setStatus(registerStatusEl, "ID を入力してください。", "error"); registerIdInput.focus(); return; }
+    if (id.length > 20) { setStatus(registerStatusEl, "ID は 20 文字以内で入力してください。", "error"); registerIdInput.focus(); return; }
+    if (!/^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/.test(id)) { setStatus(registerStatusEl, "ID に使えない文字が含まれています。", "error"); registerIdInput.focus(); return; }
+    if (Array.from(password).length < 8) { setStatus(registerStatusEl, "パスワードは 8 文字以上で入力してください。", "error"); registerPasswordInput.focus(); return; }
+    if (Array.from(password).length > 128) { setStatus(registerStatusEl, "パスワードは 128 文字以内で入力してください。", "error"); registerPasswordInput.focus(); return; }
+    if (password !== confirm) { setStatus(registerStatusEl, "パスワードが一致しません。", "error"); registerConfirmInput.focus(); return; }
+    setStatus(registerStatusEl, "作成しています…", "");
+    setBusy(true);
+    postJson("/v1/auth/register", { series_id: seriesId, id: id, password: password }).then(function (res) {
+      registerPasswordInput.value = "";
+      registerConfirmInput.value = "";
+      var creds = credentialsFromResponse(res);
+      if (hostMode) {
+        var delivered = respond({ type: "artichoke-login-success", credentials: creds });
+        if (delivered) {
+          setStatus(registerStatusEl, "アカウントを作成してログインしました。元の画面に戻ります…", "success");
+        } else {
+          setStatus(registerStatusEl, "アカウントを作成しましたが、元の画面へ認証情報を渡せませんでした。Artichoke SDK から開き直してください。", "error");
+        }
+      } else {
+        setStatus(registerStatusEl, "アカウントを作成しました。この画面単体では認証情報を引き渡せないため、Artichoke SDK から開いてください。", "success");
+      }
+    }).catch(function (err) {
+      setStatus(registerStatusEl, err && err.message ? String(err.message) : "アカウントを作成できませんでした。", "error");
+    }).then(function () {
+      setBusy(false);
+    });
+  }
+
+  function cancelFlow() {
+    if (busy) return;
+    respond({ type: "artichoke-login-cancelled" });
+    if (registerForm && !registerForm.classList.contains("account-hidden")) {
+      setStatus(registerStatusEl, "キャンセルしました。", "");
+    } else {
+      setStatus(statusEl, "キャンセルしました。", "");
+    }
+  }
+
+  loginForm.addEventListener("submit", onLoginSubmit);
+  registerForm.addEventListener("submit", onRegisterSubmit);
+  cancelBtn.addEventListener("click", cancelFlow);
+  registerCancelBtn.addEventListener("click", cancelFlow);
 
   if (!hostMode) {
-    setStatus("この画面は Artichoke SDK から開くと、ログイン結果を元のアプリへ安全に返します。", false);
+    setStatus(statusEl, "この画面は Artichoke SDK から開くと、ログイン結果を元のアプリへ安全に返します。", "");
   }
 })();

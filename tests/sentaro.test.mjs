@@ -236,3 +236,49 @@ test("migration: decrypts all existing 0F8 encrypted domains and returns them, m
   assert.deepEqual(legacyMig.json.response.data.skipped_legacy_keys, [legacyKey]);
   assert.equal(legacyMig.json.response.data.domains_count, 0);
 });
+
+test("register extension: /v1/artichoke/register requires HMAC, creates a 0F8-compatible account and rejects duplicates", async () => {
+  const unsigned = await w.sentaro({ path: "/v1/artichoke/register", body: { id: "charlie", password: "charliepass1" } });
+  assert.equal(unsigned.status, 401);
+  assert.equal(unsigned.json.error.code, "series_auth_required");
+
+  const before = (await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n;
+  const created = await signedSentaro("/v1/artichoke/register", { id: "Charlie", password: "charliepass1" });
+  assert.equal(created.status, 201, created.text);
+  assert.equal(created.json.ok, true);
+  assert.equal(created.json.registered, true);
+  assert.equal(created.json.user.id, "charlie");
+
+  const row = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("charlie").first();
+  assert.ok(row);
+  assert.match(row.pw_hash1, /^v1\$pbkdf2-sha256\$12000\$[A-Za-z0-9_-]{43}\$[A-Za-z0-9_-]{43}$/);
+  assert.match(row.pw_hash2, /^v1\$pbkdf2-sha256\$8000\$[A-Za-z0-9_-]{43}\$[A-Za-z0-9_-]{43}$/);
+  assert.equal(row.token, "[]");
+  assert.equal(row.data, JSON.stringify({ v: 2, domains: {} }));
+  assert.equal(JSON.parse(row.account_info).name, "charlie");
+  assert.equal((await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n, before + 1);
+
+  // Existing 0F8 login works for the account created through the extension.
+  const o8 = await w.sentaro({ path: "/v1/auth/login", body: { id: "charlie", password: "charliepass1" }, origin: SENTARO_ORIGIN });
+  assert.equal(o8.status, 200, o8.text);
+  assert.equal(o8.json.ok, true);
+
+  // Duplicate ID rejected; accounts unchanged.
+  const dup = await signedSentaro("/v1/artichoke/register", { id: "charlie", password: "otherpass123" });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.json.error.code, "id_exists");
+
+  // Same validation rules as 0F8.
+  const shortPw = await signedSentaro("/v1/artichoke/register", { id: "delta", password: "short" });
+  assert.equal(shortPw.status, 400);
+  assert.equal(shortPw.json.error.code, "invalid_password");
+  const longId = await signedSentaro("/v1/artichoke/register", { id: "a".repeat(21), password: "password123" });
+  assert.equal(longId.status, 400);
+  assert.equal(longId.json.error.code, "invalid_id");
+  assert.equal((await w.sentaroDb.prepare("SELECT COUNT(*) AS n FROM accounts").first()).n, before + 1);
+
+  // Existing pre-registered account untouched.
+  const alice = await w.sentaroDb.prepare("SELECT * FROM accounts WHERE id = ?").bind("alice").first();
+  assert.ok(alice);
+  assert.match(alice.pw_hash1, /^v1\$pbkdf2-sha256\$/);
+});
